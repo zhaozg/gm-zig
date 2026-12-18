@@ -1,4 +1,9 @@
-//! SM3 hash function and HMAC (GM/T 0004-2012).
+//! SM3 hash function, HMAC and the SM3-based KDF/MAC constructions
+//! (GM/T 0004-2012).
+//!
+//! Besides the hash itself the module provides HMAC (RFC 2104), CMAC
+//! (`CMAC`, the SP 800-38B construction over the SM3 compression function),
+//! HKDF (RFC 5869), PBKDF2 (RFC 2898) and a counter-mode XOF (`Xof`).
 //!
 //! ```zig
 //! const gmlib = @import("gmlib");
@@ -13,9 +18,17 @@
 //! // std.mem.eql(u8, &digest, &streamed) == true
 //!
 //! const mac = gmlib.sm3.hmac("key", "message");
+//!
+//! // Key derivation and MAC constructions.
+//! const cmac = gmlib.sm3.cmac("key", "message");
+//! const prk = gmlib.sm3.hkdfExtract("salt", "input key material");
+//! var okm: [42]u8 = undefined;
+//! gmlib.sm3.hkdfExpand(&prk, "info", &okm) catch unreachable;
 //! ```
 //!
-//! Errors: none — every function in this module is infallible.
+//! Errors: `hash`, `hmac` and `cmac` are infallible; the KDF helpers return
+//! `KdfError` (`InvalidLength` for an out-of-range output length,
+//! `OutOfMemory` for the allocating variants).
 
 const std = @import("std");
 const testing = std.testing;
@@ -280,7 +293,441 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
     return out;
 }
 
-// 优化的性能测试函数
+/// Errors returned by the key-derivation helpers in this module.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`.
+pub const KdfError = error{
+    /// An output length was zero or larger than the construction allows
+    /// (255 * 32 bytes for HKDF-Expand).
+    InvalidLength,
+    /// An argument was syntactically fine but unusable, e.g. `iterations == 0`
+    /// for PBKDF2.
+    InvalidInput,
+    /// Allocation of the output buffer failed.
+    OutOfMemory,
+};
+
+/// CMAC over the SM3 compression function.
+///
+/// GM/T 0004-2012 standardises SM3 and HMAC only; this is the CMAC structure
+/// of NIST SP 800-38B instantiated over the SM3 compression function `CF`
+/// used as a 512-bit-block keyed PRF:
+///
+/// ```text
+/// F_K(M) = CF(K, M)              K: 256-bit key, M: 512-bit block
+/// L      = F_K(0^512)
+/// K1     = L·x, K2 = L·x²        doubling in GF(2^256), reduction 0x87
+/// X_0    = 0^256
+/// X_i    = F_K(M_i ⊕ (X_{i-1} ‖ 0^256))
+/// ```
+///
+/// The last block is XORed with `K1 ‖ 0^256` when the message is a non-empty
+/// multiple of 64 bytes and with `K2 ‖ 0^256` after `10*` padding otherwise;
+/// the MAC is the final 256-bit `X_n`.
+///
+/// The key may have any length: keys shorter than the 64-byte block are
+/// zero-padded and longer keys are replaced by `SM3(key)` first (as HMAC
+/// does). For a CMAC over a real block cipher interoperable with other
+/// implementations see `sm4.SM4_CMAC`.
+///
+/// ```zig
+/// const mac = gmlib.sm3.cmac("key", "message");
+/// ```
+///
+/// Errors: none.
+pub const CMAC = struct {
+    const Self = @This();
+
+    /// MAC length in bytes (32, the SM3 digest length).
+    pub const mac_length = SM3.digest_length;
+    /// Input block length in bytes (64).
+    pub const block_length = SM3.block_length;
+
+    k: [mac_length]u8,
+    k1: [mac_length]u8,
+    k2: [mac_length]u8,
+    state: [mac_length]u8,
+    buf: [block_length]u8,
+    buf_len: u8,
+
+    /// Create a CMAC state for `key` and derive the subkeys.
+    ///
+    /// Errors: none.
+    pub fn init(key: []const u8) Self {
+        var kb: [block_length]u8 = @splat(0);
+        defer secure.zero(&kb);
+        if (key.len <= block_length) {
+            @memcpy(kb[0..key.len], key);
+        } else {
+            SM3.hash(key, kb[0..mac_length], .{});
+        }
+
+        const zeros: [block_length]u8 = @splat(0);
+        var l = fKeyed(kb[0..mac_length], &zeros);
+        defer secure.zero(&l);
+
+        var self: Self = .{
+            .k = kb[0..mac_length].*,
+            .k1 = dbl(l),
+            .k2 = undefined,
+            .state = @splat(0),
+            .buf = undefined,
+            .buf_len = 0,
+        };
+        self.k2 = dbl(self.k1);
+        return self;
+    }
+
+    /// Absorb more input into the state.
+    ///
+    /// Errors: none.
+    pub fn update(self: *Self, b: []const u8) void {
+        var rest = b;
+        while (rest.len > 0) {
+            // Only flush a full buffer when more data follows, so the final
+            // block can be told apart as complete or partial in `final`.
+            if (self.buf_len == block_length) {
+                self.processBlock(&self.buf, null);
+                self.buf_len = 0;
+            }
+            const n = @min(block_length - self.buf_len, rest.len);
+            @memcpy(self.buf[self.buf_len..][0..n], rest[0..n]);
+            self.buf_len += @intCast(n);
+            rest = rest[n..];
+        }
+    }
+
+    /// Finish and write the 32-byte MAC into `out`.
+    ///
+    /// Errors: none. The state is spent afterwards; create a new one with
+    /// `init` to authenticate another message.
+    pub fn final(self: *Self, out: *[mac_length]u8) void {
+        const complete = self.buf_len == block_length;
+        if (!complete) {
+            self.buf[self.buf_len] = 0x80;
+            @memset(self.buf[self.buf_len + 1 ..], 0);
+        }
+        self.processBlock(&self.buf, if (complete) &self.k1 else &self.k2);
+        out.* = self.state;
+    }
+
+    /// Finish and return the 32-byte MAC.
+    ///
+    /// Errors: none.
+    pub fn finalResult(self: *Self) [mac_length]u8 {
+        var out: [mac_length]u8 = undefined;
+        self.final(&out);
+        return out;
+    }
+
+    /// Overwrite the key, subkeys and chaining state with zeros.
+    ///
+    /// Errors: none.
+    pub fn zeroize(self: *Self) void {
+        secure.zero(&self.k);
+        secure.zero(&self.k1);
+        secure.zero(&self.k2);
+        secure.zero(&self.state);
+        secure.zeroValue(@TypeOf(self.*), self);
+    }
+
+    fn processBlock(self: *Self, block: *const [block_length]u8, subkey: ?*const [mac_length]u8) void {
+        var m = block.*;
+        defer secure.zero(&m);
+        for (0..mac_length) |i| {
+            m[i] ^= self.state[i];
+            if (subkey) |sk| m[i] ^= sk[i];
+        }
+        self.state = fKeyed(&self.k, &m);
+    }
+
+    /// `F_K(M) = CF(K, M)`: run the SM3 compression function with the chaining
+    /// value `key` and the message block `block`.
+    fn fKeyed(key: []const u8, block: *const [block_length]u8) [mac_length]u8 {
+        var d = SM3.init(.{});
+        defer secure.zeroValue(SM3, &d);
+        for (0..8) |i| {
+            d.s[i] = mem.readInt(u32, key[4 * i ..][0..4], .big);
+        }
+        d.compress(block);
+        var out: [mac_length]u8 = undefined;
+        for (d.s, 0..) |word, i| {
+            mem.writeInt(u32, out[4 * i ..][0..4], word, .big);
+        }
+        return out;
+    }
+
+    /// `v·x` in GF(2^256) with the SP 800-38B reduction constant `0x87`.
+    fn dbl(v: [mac_length]u8) [mac_length]u8 {
+        var out: [mac_length]u8 = undefined;
+        var carry: u8 = 0;
+        var i: usize = mac_length;
+        while (i > 0) {
+            i -= 1;
+            out[i] = (v[i] << 1) | carry;
+            carry = v[i] >> 7;
+        }
+        if (v[0] & 0x80 != 0) out[mac_length - 1] ^= 0x87;
+        return out;
+    }
+};
+
+/// One-shot CMAC-SM3 of `message` under `key`, 32 bytes.
+///
+/// See [`CMAC`] for the construction.
+///
+/// Errors: none.
+pub fn cmac(key: []const u8, message: []const u8) [CMAC.mac_length]u8 {
+    var ctx = CMAC.init(key);
+    defer ctx.zeroize();
+    ctx.update(message);
+    return ctx.finalResult();
+}
+
+/// HKDF-Extract with SM3 (RFC 5869): `PRK = HMAC-SM3(salt, IKM)`.
+///
+/// An empty `salt` is replaced by 32 zero bytes, as RFC 5869 prescribes.
+///
+/// Errors: none.
+pub fn hkdfExtract(salt: []const u8, ikm: []const u8) [SM3.digest_length]u8 {
+    if (salt.len == 0) {
+        const zeros: [SM3.digest_length]u8 = @splat(0);
+        return hmac(&zeros, ikm);
+    }
+    return hmac(salt, ikm);
+}
+
+/// HKDF-Expand with SM3 (RFC 5869): fill `out` with OKM derived from `prk`.
+///
+/// Errors: `InvalidLength` when `out.len` is zero or greater than
+/// `255 * 32` bytes.
+pub fn hkdfExpand(prk: *const [SM3.digest_length]u8, info: []const u8, out: []u8) KdfError!void {
+    if (out.len == 0 or out.len > 255 * SM3.digest_length) return error.InvalidLength;
+
+    var t: [SM3.digest_length]u8 = @splat(0);
+    defer secure.zero(&t);
+    var t_len: usize = 0;
+    var counter: u8 = 1;
+    var offset: usize = 0;
+
+    while (offset < out.len) : (counter += 1) {
+        // T(i) = HMAC-SM3(PRK, T(i-1) || info || counter)
+        const ctr = [_]u8{counter};
+        t = hmacStream(prk, &[_][]const u8{ t[0..t_len], info, &ctr });
+        t_len = SM3.digest_length;
+
+        const n = @min(t.len, out.len - offset);
+        @memcpy(out[offset..][0..n], t[0..n]);
+        offset += n;
+    }
+}
+
+/// HKDF with SM3 (RFC 5869) — extract, then expand — as a newly allocated
+/// `okm_len`-byte buffer.
+///
+/// The returned buffer is key material; clear it with `secure.zero` before
+/// freeing it.
+///
+/// Errors: `InvalidLength` (`okm_len` zero or greater than `255 * 32`),
+/// `OutOfMemory`.
+pub fn hkdf(allocator: std.mem.Allocator, salt: []const u8, ikm: []const u8, info: []const u8, okm_len: usize) KdfError![]u8 {
+    if (okm_len == 0 or okm_len > 255 * SM3.digest_length) return error.InvalidLength;
+
+    var prk = hkdfExtract(salt, ikm);
+    defer secure.zero(&prk);
+
+    const out = try allocator.alloc(u8, okm_len);
+    errdefer {
+        secure.zero(out);
+        allocator.free(out);
+    }
+    try hkdfExpand(&prk, info, out);
+    return out;
+}
+
+/// PBKDF2 with HMAC-SM3 (RFC 2898 / RFC 8018), writing the derived key into
+/// `out`.
+///
+/// Errors: `InvalidInput` when `iterations == 0`, `InvalidLength` when
+/// `out.len` is zero or larger than `(2^32 - 1) * 32` bytes.
+pub fn pbkdf2Into(password: []const u8, salt: []const u8, iterations: usize, out: []u8) KdfError!void {
+    if (iterations == 0) return error.InvalidInput;
+    if (out.len == 0 or out.len > 0xFFFF_FFFF * SM3.digest_length) return error.InvalidLength;
+
+    var block_index: u32 = 1;
+    var offset: usize = 0;
+    while (offset < out.len) : (block_index += 1) {
+        var u: [SM3.digest_length]u8 = undefined;
+        defer secure.zero(&u);
+        var t: [SM3.digest_length]u8 = undefined;
+        defer secure.zero(&t);
+
+        var be: [4]u8 = undefined;
+        mem.writeInt(u32, &be, block_index, .big);
+        // U_1 = PRF(password, salt || INT_32_BE(block_index))
+        u = hmacStream(password, &[_][]const u8{ salt, &be });
+        t = u;
+
+        var i: usize = 1;
+        while (i < iterations) : (i += 1) {
+            u = hmac(password, &u);
+            for (&t, u) |*tb, ub| tb.* ^= ub;
+        }
+
+        const n = @min(t.len, out.len - offset);
+        @memcpy(out[offset..][0..n], t[0..n]);
+        offset += n;
+    }
+}
+
+/// PBKDF2 with HMAC-SM3 (RFC 2898 / RFC 8018) as a newly allocated
+/// `dk_len`-byte buffer.
+///
+/// The returned buffer is key material; clear it with `secure.zero` before
+/// freeing it.
+///
+/// Errors: `InvalidInput` (`iterations == 0`), `InvalidLength` (`dk_len` zero
+/// or larger than `(2^32 - 1) * 32`), `OutOfMemory`.
+pub fn pbkdf2(allocator: std.mem.Allocator, password: []const u8, salt: []const u8, iterations: usize, dk_len: usize) KdfError![]u8 {
+    if (iterations == 0) return error.InvalidInput;
+    if (dk_len == 0 or dk_len > 0xFFFF_FFFF * SM3.digest_length) return error.InvalidLength;
+
+    const out = try allocator.alloc(u8, dk_len);
+    errdefer {
+        secure.zero(out);
+        allocator.free(out);
+    }
+    try pbkdf2Into(password, salt, iterations, out);
+    return out;
+}
+
+/// HMAC-SM3 over the concatenation of `parts` (no allocation).
+fn hmacStream(key: []const u8, parts: []const []const u8) [SM3.digest_length]u8 {
+    var k: [SM3.block_length]u8 = @splat(0);
+    defer secure.zero(&k);
+    if (key.len > SM3.block_length) {
+        SM3.hash(key, k[0..SM3.digest_length], .{});
+    } else {
+        @memcpy(k[0..key.len], key);
+    }
+
+    var ipad: [SM3.block_length]u8 = undefined;
+    defer secure.zero(&ipad);
+    var opad: [SM3.block_length]u8 = undefined;
+    defer secure.zero(&opad);
+    for (k, 0..) |b, i| {
+        ipad[i] = b ^ 0x36;
+        opad[i] = b ^ 0x5c;
+    }
+
+    var inner = SM3.init(.{});
+    defer secure.zeroValue(SM3, &inner);
+    inner.update(&ipad);
+    for (parts) |p| inner.update(p);
+    var inner_hash: [SM3.digest_length]u8 = undefined;
+    defer secure.zero(&inner_hash);
+    inner.final(&inner_hash);
+
+    var outer = SM3.init(.{});
+    defer secure.zeroValue(SM3, &outer);
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    var out: [SM3.digest_length]u8 = undefined;
+    outer.final(&out);
+    return out;
+}
+
+/// Extendable-output function built on SM3 in counter mode.
+///
+/// GM/T 0004-2012 does not define an XOF, so this is the SM2 key-derivation
+/// construction of GM/T 0003.4-2012 turned into a sponge-like interface: the
+/// message is hashed once (`Z = SM3(message)`) and the output stream is
+/// `SM3(Z ‖ INT_32_BE(ctr))` for `ctr = 1, 2, ...`, which can be squeezed in
+/// arbitrarily many chunks.
+///
+/// ```zig
+/// var xof = gmlib.sm3.Xof.init(.{});
+/// xof.update("input");
+/// var out: [48]u8 = undefined;
+/// xof.squeeze(&out);
+/// ```
+///
+/// Errors: none.
+pub const Xof = struct {
+    const Self = @This();
+
+    /// Bytes produced per squeezed block (32).
+    pub const block_length = SM3.digest_length;
+
+    hasher: SM3,
+    z: [SM3.digest_length]u8,
+    block: [SM3.digest_length]u8,
+    counter: u32,
+    block_len: u8,
+    started: bool,
+
+    /// Create a new XOF state.
+    ///
+    /// Errors: none.
+    pub fn init(options: SM3.Options) Self {
+        return .{
+            .hasher = SM3.init(options),
+            .z = undefined,
+            .block = undefined,
+            .counter = 0,
+            .block_len = 0,
+            .started = false,
+        };
+    }
+
+    /// Absorb more input. Must not be called after the first `squeeze`.
+    ///
+    /// Errors: none.
+    pub fn update(self: *Self, b: []const u8) void {
+        self.hasher.update(b);
+    }
+
+    /// Write the next `out.len` bytes of the output stream, continuing the
+    /// stream across calls.
+    ///
+    /// Errors: none.
+    pub fn squeeze(self: *Self, out: []u8) void {
+        if (!self.started) {
+            self.hasher.final(&self.z);
+            self.started = true;
+        }
+
+        var offset: usize = 0;
+        while (offset < out.len) {
+            if (self.block_len == 0) {
+                self.counter +%= 1;
+                var h = SM3.init(.{});
+                defer secure.zeroValue(SM3, &h);
+                h.update(&self.z);
+                var be: [4]u8 = undefined;
+                mem.writeInt(u32, &be, self.counter, .big);
+                h.update(&be);
+                h.final(&self.block);
+                self.block_len = SM3.digest_length;
+            }
+            const n = @min(@as(usize, self.block_len), out.len - offset);
+            const start = SM3.digest_length - @as(usize, self.block_len);
+            @memcpy(out[offset..][0..n], self.block[start..][0..n]);
+            offset += n;
+            self.block_len -= @intCast(n);
+        }
+    }
+
+    /// Overwrite the internal state with zeros.
+    ///
+    /// Errors: none.
+    pub fn zeroize(self: *Self) void {
+        secure.zeroValue(@TypeOf(self.*), self);
+        secure.zeroValue(SM3, &self.hasher);
+        secure.zero(&self.z);
+        secure.zero(&self.block);
+    }
+};
 
 /// Library version of this module (shared with the rest of `gmlib`).
 pub const version = @import("version.zig").current;

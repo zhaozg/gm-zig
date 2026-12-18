@@ -25,6 +25,10 @@ const gmlib = struct {
     pub const sm9 = @import("sm9.zig");
     /// Zeroing and constant-time helpers (see `src/secure.zig`).
     pub const secure = @import("secure.zig");
+    /// DER and PEM codecs (see `src/der.zig`, `src/pem.zig`).
+    pub const der = @import("der.zig");
+    /// PEM codec (see `src/pem.zig`).
+    pub const pem = @import("pem.zig");
 };
 
 test "leak: SM2 KDF and its error path" {
@@ -184,4 +188,136 @@ test "leak: SM3/SM4/ZUC helpers allocate nothing" {
     var stream: [4]u32 = undefined;
     z.generateKeystream(&stream);
     try testing.expect(stream[0] != 0 or stream[1] != 0 or stream[2] != 0 or stream[3] != 0);
+}
+
+test "leak: SM3 key-derivation helpers" {
+    const allocator = testing.allocator;
+
+    const okm = try gmlib.sm3.hkdf(allocator, "salt", "input key material", "info", 42);
+    defer allocator.free(okm);
+    try testing.expectEqual(@as(usize, 42), okm.len);
+
+    const dk = try gmlib.sm3.pbkdf2(allocator, "password", "salt", 8, 32);
+    defer allocator.free(dk);
+
+    // Error paths must not leak.
+    try testing.expectError(error.InvalidLength, gmlib.sm3.hkdf(allocator, "s", "i", "", 0));
+    try testing.expectError(error.InvalidInput, gmlib.sm3.pbkdf2(allocator, "p", "s", 0, 16));
+    try testing.expectError(error.InvalidLength, gmlib.sm3.pbkdf2(allocator, "p", "s", 1, 0));
+}
+
+test "leak: SM2 PKCS#8 / SPKI / X.509 encoders and parsers" {
+    const allocator = testing.allocator;
+    const io = testing.io;
+    const x509 = gmlib.sm2.x509;
+    const keys = gmlib.sm2.keys;
+
+    var key_pair = try gmlib.sm2.KeyPair.generate(io);
+    defer key_pair.zeroize();
+
+    const priv_der = try keys.encodePrivateKeyDer(allocator, key_pair.private_key);
+    defer {
+        gmlib.secure.zero(priv_der);
+        allocator.free(priv_der);
+    }
+    var decoded = try keys.decodePrivateKeyDer(allocator, priv_der);
+    defer decoded.deinit(allocator);
+
+    const priv_pem = try keys.encodePrivateKeyPem(allocator, key_pair.private_key);
+    defer {
+        gmlib.secure.zero(priv_pem);
+        allocator.free(priv_pem);
+    }
+    var pem_key = try keys.decodePrivateKeyPem(allocator, priv_pem);
+    defer pem_key.deinit(allocator);
+
+    const pub_sec1 = key_pair.getPublicKeyUncompressed();
+    const pub_pem = try keys.encodePublicKeyPem(allocator, &pub_sec1);
+    defer allocator.free(pub_pem);
+    var pub_block = try keys.decodePublicKeyPem(allocator, pub_pem);
+    defer pub_block.deinit(allocator);
+
+    const name = try x509.encodeName(allocator, &.{
+        .{ .kind = .country, .value = "CN" },
+        .{ .kind = .common_name, .value = "leak check" },
+    });
+    defer allocator.free(name);
+
+    const basic = try x509.basicConstraintsValue(allocator, true, 0);
+    defer allocator.free(basic);
+    const usage = try x509.keyUsageValue(allocator, 0x8000);
+    defer allocator.free(usage);
+    const key_id = try x509.keyIdentifierValue(allocator, &@as([20]u8, @splat(0x11)));
+    defer allocator.free(key_id);
+    const eku = try x509.extKeyUsageValue(allocator, true, true);
+    defer allocator.free(eku);
+
+    const builder = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = &[_]u8{ 0x01, 0x02 },
+        .issuer = name,
+        .subject = name,
+        .not_before = 1_797_598_099,
+        .not_after = 1_829_134_099,
+        .extensions = &.{
+            .{ .kind = .basic_constraints, .critical = true, .value = basic },
+            .{ .kind = .key_usage, .critical = true, .value = usage },
+            .{ .kind = .subject_key_identifier, .value = key_id },
+        },
+    };
+
+    const cert_der = try builder.toDer(io, key_pair);
+    defer allocator.free(cert_der);
+    const cert = try x509.Certificate.parse(cert_der);
+    try testing.expect(try cert.verify(&pub_sec1));
+
+    const cert_pem = try builder.toPem(io, key_pair);
+    defer allocator.free(cert_pem);
+    var cert_block = try gmlib.pem.decode(allocator, cert_pem);
+    defer cert_block.deinit(allocator);
+    _ = try x509.Certificate.parse(cert_block.der);
+
+    const csr_builder = x509.CsrBuilder{
+        .allocator = allocator,
+        .subject = name,
+        .extensions = &.{.{ .kind = .ext_key_usage, .value = eku }},
+    };
+    const csr_der = try csr_builder.toDer(io, key_pair);
+    defer allocator.free(csr_der);
+    const csr = try x509.Csr.parse(csr_der);
+    try testing.expect(try csr.verify());
+
+    const csr_pem = try csr_builder.toPem(io, key_pair);
+    defer allocator.free(csr_pem);
+
+    // Error paths: a bad builder input must not leak the temporary buffers.
+    const bad = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = "",
+        .issuer = name,
+        .subject = name,
+        .not_before = 0,
+        .not_after = 1,
+    };
+    try testing.expectError(error.InvalidInput, bad.toDer(io, key_pair));
+    try testing.expectError(error.InvalidEncoding, x509.Certificate.parse("garbage"));
+    try testing.expectError(error.InvalidEncoding, gmlib.pem.decode(allocator, "not pem"));
+}
+
+test "leak: SM9 batch verification" {
+    const allocator = testing.allocator;
+    const standard = gmlib.sm9.standard;
+
+    const master = standard.signMaster(0x77);
+    const user_key = try standard.signUserKey(allocator, master, "batch@example.com");
+    const sig = try standard.sign(allocator, "batch message", user_key, master.public_key, 0x1234);
+
+    const items = [_]standard.VerifyItem{
+        .{ .message = "batch message", .signature = sig, .id = "batch@example.com" },
+        .{ .message = "other message", .signature = sig, .id = "batch@example.com" },
+    };
+    const results = try standard.verifyBatch(allocator, &items, master.public_key);
+    defer allocator.free(results);
+    try testing.expect(results[0]);
+    try testing.expect(!results[1]);
 }

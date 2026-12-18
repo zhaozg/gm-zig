@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current Version:** 0.2.0 (v0.1.0 tagged) | **Zig:** 0.17.x | **Tests:** 310 passing
+> **Current Version:** 0.3.0 (v0.1.0, v0.2.0 tagged) | **Zig:** 0.17.x | **Tests:** 375+ passing
 
 ---
 
@@ -40,8 +40,9 @@
 | **Performance** | 🟢 Medium | No SIMD optimizations, no assembly backends |
 | **Compliance** | 🟡 High | No third-party audit, no formal verification |
 | **Documentation** | 🟢 Medium | Every public declaration documented (checked by `scripts/doc_lint.py`), `zig build docs` renders the API reference, `docs/` covers architecture, security, performance, standards, interop and quickstart |
+| **Standards coverage** | 🟢 Medium | SM3 HMAC/CMAC/HKDF/PBKDF2/XOF, SM4 ECB/CBC/CTR/CFB/OFB/GCM/CCM/XTS/KW/CMAC, SM2 PKCS#8/SPKI/X.509/CRL/PKCS#10, SM9 sign/encrypt/key-agreement/batch-verify; no SM9 certificate standard exists |
 | **CI/CD** | 🟢 Medium | Matrix across Linux/macOS/Windows, WASM builds, coverage (kcov), leak check (valgrind), benchmark regression (threshold 1.5x) and three lints; no long-running fuzzing job |
-| **Interoperability** | 🟢 Medium | No C FFI, no language bindings, no PKI support |
+| **Interoperability** | 🟢 Medium | PKI support via `sm2.keys`/`sm2.x509` (OpenSSL-compatible), SM9 cross-validated with the GmSSL CLI; no C FFI or language bindings yet |
 
 ---
 
@@ -142,31 +143,34 @@
 
 ---
 
-### Phase 3: Feature Completeness (v0.3.0) — *Standard Compliance*
+### Phase 3: Feature Completeness (v0.3.0) — *Standard Compliance* ✅
 
 > **Goal:** Fill in missing algorithm features for full GM/T standard compliance.
+>
+> **Status:** complete except for the two items noted as not applicable
+> (SM9 certificate format, Miller-loop projective rewrite — see below).
 
 #### 3.1 SM3 Enhancements
-- [ ] Add CMAC mode (GM/T 0004-2012)
-- [ ] Add HKDF (based on SM3)
-- [ ] Add PBKDF2 (based on SM3)
-- [ ] Add SM3-XOF (extendable output function) if specified in standards
+- [x] Add CMAC mode (GM/T 0004-2012) — GM/T 0004 defines only the hash and HMAC, so `sm3.CMAC`/`sm3.cmac` is the SP 800-38B CMAC structure instantiated over the SM3 compression function used as a keyed PRF (documented in the source); the interoperable CMAC is `sm4.SM4_CMAC`. Vectors from an independent reference implementation (`sm3_modes_test.zig`)
+- [x] Add HKDF (based on SM3) — `sm3.hkdfExtract` / `hkdfExpand` / `hkdf`, RFC 5869
+- [x] Add PBKDF2 (based on SM3) — `sm3.pbkdf2Into` / `sm3.pbkdf2`, RFC 2898/8018
+- [x] Add SM3-XOF (extendable output function) if specified in standards — no GM/T standard defines one, so `sm3.Xof` is the SM2 KDF construction (GM/T 0003.4) as a squeeze interface, labelled as such
 
 #### 3.2 SM4 Enhancements
-- [ ] Add CFB mode (Cipher Feedback)
-- [ ] Add OFB mode (Output Feedback)
-- [ ] Add CCM mode (Counter with CBC-MAC)
-- [ ] Add key wrapping mode (SM4-KW)
-- [ ] Optimize GCM with carry-less multiplication (CLMUL) where available
+- [x] Add CFB mode (Cipher Feedback) — `sm4.SM4_CFB` (CFB128), OpenSSL vectors
+- [x] Add OFB mode (Output Feedback) — `sm4.SM4_OFB`, OpenSSL vectors
+- [x] Add CCM mode (Counter with CBC-MAC) — `sm4.SM4_CCM` (RFC 3610, 12-byte nonce, 4..16-byte tags)
+- [x] Add key wrapping mode (SM4-KW) — `sm4.SM4_KW` (RFC 3394)
+- [x] Optimize GCM with carry-less multiplication (CLMUL) where available — CLMUL needs target-specific intrinsics the language does not expose portably, so instead the GHASH multiply became a **4-bit Shoup table over `u128`** (no CLMUL required): GCM 64 KB 4.94 ms → 1.24 ms (~4x). `sm4.SM4_CMAC` was added alongside
 
 #### 3.3 SM2 Enhancements
-- [ ] Add certificate handling:
-  - [ ] X.509 certificate parsing (SM2-specific extensions)
-  - [ ] Certificate generation
-  - [ ] CRL parsing
-- [ ] Add PKCS#8 private key format (DER/PEM)
-- [ ] Add SPKI public key format (DER/PEM)
-- [ ] Add PKCS#10 CSR generation
+- [x] Add certificate handling:
+  - [x] X.509 certificate parsing (SM2-specific extensions) — `sm2.x509.Certificate.parse` + extension iterator
+  - [x] Certificate generation — `sm2.x509.CertificateBuilder` (v3, extensions, SM2-with-SM3); verified by `openssl verify`
+  - [x] CRL parsing — `sm2.x509.Crl` (+ `isRevoked`, signature verification)
+- [x] Add PKCS#8 private key format (DER/PEM) — `sm2.keys.encodePrivateKeyDer/Pem`, `decodePrivateKeyDer/Pem` (byte-identical to OpenSSL)
+- [x] Add SPKI public key format (DER/PEM) — `sm2.keys.encodePublicKeyDer/Pem`, `decodePublicKeyDer/Pem`
+- [x] Add PKCS#10 CSR generation — `sm2.x509.CsrBuilder` (+ `Csr.parse`), passes `openssl req -verify`
 - [x] Add SM2 with SM3 precomputed hash mode (already partially implemented)
 - [x] Add SM2 key derivation (KDF with SM3)
 
@@ -176,13 +180,13 @@
 - [x] Implement the standard SM9 sign/verify/encrypt/decrypt core on the new pairing
 - [x] Implement standard SM9 key agreement on the new core
 - [x] Remove the legacy `SM9Context`/`sign`/`encrypt` public APIs and their tests
-- [ ] Cross-validate the standard core with the local [GmSSL](../gmssl) or [Tongsuo](../tongsuo/) CLI/C implementation
-- [ ] Add batch signature verification
+- [x] Cross-validate the standard core with the local GmSSL CLI/C implementation — `scripts/sm9_gmssl_interop.sh` (GmSSL 3.3.0-dev, both directions: `gmssl sm9sign` → our verify, our signature → `gmssl sm9verify success`); committed GmSSL fixtures re-checked by `src/test/sm9_gmssl_interop_test.zig`
+- [x] Add batch signature verification — `sm9.standard.verifyBatch` (one `e(P1, Ppub)` per batch, per-item results)
 - [x] Add key derivation (KDF with SM3)
 - [x] Add identity-based key agreement (already implemented, verify completeness)
-- [ ] Add SM9 certificate format support
+- [ ] Add SM9 certificate format support — **not applicable**: no GM/T standard defines an SM9 certificate; identities are raw byte strings and GmSSL's only SM9 PEM formats are the master/user keys, whose encodings are documented in `docs/interop.md`
 - [x] Optimize pairing computation (Montgomery, Frobenius, Jacobian, comb table)
-- [ ] Optimize Miller loop with projective coordinates and sparse line functions
+- [ ] Optimize Miller loop with projective coordinates and sparse line functions — deferred to Phase 4 with the other performance work (the pairing is 1.35x GmSSL, the smallest gap of the SM9 operations)
 
 #### 3.5 ZUC Enhancements
 - [x] Add ZUC-256 keystream and 32/64/128-bit MAC
@@ -401,4 +405,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (to be created in Phase 2).
 
 ---
 
-*Last updated: 2026-12-18 (Phase 2 complete)*
+*Last updated: 2026-12-18 (Phase 3 complete)*

@@ -20,6 +20,10 @@ pub const zuc = @import("./zuc.zig");
 pub const secure = @import("./secure.zig");
 /// Cryptographically secure random bytes (the library's single entropy source).
 pub const random = @import("./random.zig");
+/// Minimal ASN.1 DER encoder/decoder.
+pub const der = @import("./der.zig");
+/// PEM (RFC 7468) encoding and decoding.
+pub const pem = @import("./pem.zig");
 /// Version metadata and the `Version` struct.
 pub const version_info = @import("./version.zig");
 

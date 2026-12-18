@@ -46,10 +46,16 @@ The code uses Zig's compile-time checks and, in authentication paths, constant-t
   - Public key encryption algorithm (GM/T 0003.4-2012)
   - ASN.1 DER encoding/decoding support
   - Key pair generation and encoding helpers
+  - PKCS#8 private keys and SPKI public keys (DER/PEM, byte-compatible with OpenSSL)
+  - X.509 v3 certificates and PKCS#10 requests (build, parse, verify), CRL parsing
+  - SM2-with-SM3 (`1.2.156.10197.1.501`), interoperable with OpenSSL and GmSSL
 
 - **🔗 SM3 Cryptographic Hash Function**
   - 256-bit hash output (GM/T 0004-2012)
   - HMAC support
+  - CMAC (SP 800-38B structure over the SM3 compression function)
+  - HKDF (RFC 5869) and PBKDF2 (RFC 2898) with HMAC-SM3
+  - Counter-mode XOF (`sm3.Xof`)
   - Streaming hash computation
 
 - **🔒 SM4 Block Cipher**
@@ -58,10 +64,20 @@ The code uses Zig's compile-time checks and, in authentication paths, constant-t
     - **ECB** (Electronic Codebook Mode)
     - **CBC** (Cipher Block Chaining Mode)
     - **CTR** (Counter Mode) - supports non-block-aligned data
-    - **GCM** (Galois/Counter Mode) - authenticated encryption
+    - **CFB** / **OFB** (Cipher/Output Feedback, SP 800-38A)
+    - **GCM** (Galois/Counter Mode) - authenticated encryption, table-driven GHASH
+    - **CCM** (Counter with CBC-MAC, RFC 3610) - authenticated encryption
     - **XTS** (XEX-based Tweaked-codebook mode) - disk encryption
+  - **Key wrap** (RFC 3394) and **CMAC** (SP 800-38B)
   - T-table optimization
   - Performance varies by operation mode and system configuration
+
+- **📦 Formats**
+  - `gmlib.der` / `gmlib.pem`: ASN.1 DER and PEM codecs used by the key,
+    certificate and request types
+  - Interoperability is checked against OpenSSL (keys, certificates, CRLs,
+    requests, SM4 modes) and GmSSL (SM9 signatures) — see
+    [docs/interop.md](docs/interop.md)
 
 - **⚡ Implementation and Testing Notes**
   - Written in Zig and built with runtime safety checks in Debug and ReleaseSafe modes

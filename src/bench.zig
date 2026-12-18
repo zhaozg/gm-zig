@@ -250,6 +250,8 @@ fn addAllBenchmarks(bench: *zbench.Benchmark) !void {
     try bench.add("SM3 hash 64K  ", sm3_bench.benchSm3Hash64K, .{});
     try bench.add("SM3 hash 1M   ", sm3_bench.benchSm3Hash1M, .{});
     try bench.add("SM3 hash 10M  ", sm3_bench.benchSm3Hash10M, .{});
+    try bench.add("SM3 CMAC 1K   ", sm3_bench.benchSm3Cmac1K, .{});
+    try bench.add("SM3 PBKDF2 4k ", sm3_bench.benchSm3Pbkdf2, .{});
 
     // SM4 benchmarks
     try bench.add("SM4 ECB E 16B ", sm4_bench.benchSm4EcbEncrypt16B, .{});
@@ -274,6 +276,9 @@ fn addAllBenchmarks(bench: *zbench.Benchmark) !void {
     try bench.add("SM4 XTS D 1K   ", sm4_bench.benchSm4XtsDecrypt1K, .{});
     try bench.add("SM4 XTS E 64K  ", sm4_bench.benchSm4XtsEncrypt64K, .{});
     try bench.add("SM4 XTS D 64K  ", sm4_bench.benchSm4XtsDecrypt64K, .{});
+    try bench.add("SM4 CCM 1K     ", sm4_bench.benchSm4CcmSeal1K, .{});
+    try bench.add("SM4 CMAC 1K    ", sm4_bench.benchSm4Cmac1K, .{});
+    try bench.add("SM4 KW 32B     ", sm4_bench.benchSm4KwWrap32B, .{});
 
     // ZUC benchmarks
     try bench.add("ZUC key stream ", zuc_bench.benchZucKeystream, .{});

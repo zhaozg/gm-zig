@@ -295,3 +295,43 @@ pub fn benchSm4XtsDecrypt64K(allocator: std.mem.Allocator) void {
     var ctx = sm4.SM4_XTS.init(&key);
     ctx.decrypt(0, ciphertext, plaintext);
 }
+
+/// SM4 CCM seal benchmark (1 KB, 16-byte tag)
+pub fn benchSm4CcmSeal1K(allocator: std.mem.Allocator) void {
+    const key = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10 };
+    const nonce = @as([12]u8, @splat(0x00));
+    const aad = "additional data";
+    const size: usize = 1024;
+    const plaintext = allocator.alloc(u8, size) catch return;
+    defer allocator.free(plaintext);
+    const ciphertext = allocator.alloc(u8, size) catch return;
+    defer allocator.free(ciphertext);
+    var tag: [16]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(0);
+    prng.random().bytes(plaintext);
+    const ctx = sm4.SM4_CCM.init(&key);
+    ctx.encrypt(&nonce, plaintext, aad, ciphertext, &tag);
+    std.mem.doNotOptimizeAway(tag);
+}
+
+/// SM4-CMAC over 1 KB
+pub fn benchSm4Cmac1K(allocator: std.mem.Allocator) void {
+    const key = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10 };
+    const message = allocator.alloc(u8, 1024) catch return;
+    defer allocator.free(message);
+    var prng = std.Random.DefaultPrng.init(1);
+    prng.random().bytes(message);
+    const tag = sm4.cmac(&key, message);
+    std.mem.doNotOptimizeAway(tag);
+}
+
+/// SM4 key wrap (RFC 3394) of a 256-bit key
+pub fn benchSm4KwWrap32B(allocator: std.mem.Allocator) void {
+    const key = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10 };
+    const plaintext = @as([32]u8, @splat(0x42));
+    var wrapped: [40]u8 = undefined;
+    const kw = sm4.SM4_KW.init(&key);
+    kw.wrap(&plaintext, &wrapped);
+    std.mem.doNotOptimizeAway(wrapped);
+    _ = allocator;
+}

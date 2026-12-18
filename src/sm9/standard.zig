@@ -219,11 +219,64 @@ pub fn verify(
     id: []const u8,
     master_public: bn.G2,
 ) Error!bool {
+    // e(P1, Ppub) is the expensive shared factor; compute it once here.
+    const g = pairing.pairing(bn.P1, master_public);
+    return verifyWithPrecomputed(allocator, message, signature, id, master_public, g);
+}
+
+/// One `(message, signature, identity)` triple for [`verifyBatch`].
+pub const VerifyItem = struct {
+    /// The signed message.
+    message: []const u8,
+    /// The signature to check.
+    signature: Signature,
+    /// The signer's identity (the ID the user key was extracted for).
+    id: []const u8,
+};
+
+/// Verify several signatures that share one master public key.
+///
+/// Returns a per-item result in an allocated slice the caller frees. The
+/// pairing `e(P1, Ppub)` is computed once for the whole batch, so every item
+/// costs one pairing instead of two — the win grows with the batch size.
+///
+/// Errors: `InvalidIdentity` (an empty id), `InvalidInput`, `InvalidLength`,
+/// `OutOfMemory`. Structurally invalid signatures are reported as `false` for
+/// that item; the remaining items are still checked.
+pub fn verifyBatch(
+    allocator: std.mem.Allocator,
+    items: []const VerifyItem,
+    master_public: bn.G2,
+) Error![]bool {
+    const results = try allocator.alloc(bool, items.len);
+    errdefer allocator.free(results);
+
+    if (items.len == 0) return results;
+
+    // Empty ids are a caller bug, not a per-item verification failure.
+    for (items) |item| {
+        if (item.id.len == 0) return Error.InvalidIdentity;
+    }
+
+    const g = pairing.pairing(bn.P1, master_public);
+    for (items, results) |item, *out| {
+        out.* = try verifyWithPrecomputed(allocator, item.message, item.signature, item.id, master_public, g);
+    }
+    return results;
+}
+
+fn verifyWithPrecomputed(
+    allocator: std.mem.Allocator,
+    message: []const u8,
+    signature: Signature,
+    id: []const u8,
+    master_public: bn.G2,
+    g: bn.Fp12,
+) Error!bool {
     const h = load32(signature.h);
     if (h == 0 or h >= bn.N) return false;
     if (!bn.g1OnCurve(signature.S)) return false;
 
-    const g = pairing.pairing(bn.P1, master_public);
     const t = pairing.f12Pow(g, h);
 
     const h1x = try h1(allocator, id, 0x01);

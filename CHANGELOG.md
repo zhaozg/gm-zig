@@ -7,6 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - unreleased
+
+Phase 3 of `ROADMAP.md`: standard-compliance features missing from v0.2.0 —
+the SM3/SM4 constructions and modes, the SM2 key and certificate formats, and
+SM9 batch verification with GmSSL cross-validation.
+
+### Added
+
+- **SM3 constructions** (`sm3.zig`): `CMAC`/`cmac` (SP 800-38B CMAC structure
+  over the SM3 compression function), `hkdfExtract`/`hkdfExpand`/`hkdf`
+  (RFC 5869), `pbkdf2Into`/`pbkdf2` (RFC 2898), and the counter-mode
+  extendable-output function `Xof`. Errors are reported through the new
+  `sm3.KdfError` (`InvalidLength`, `InvalidInput`, `OutOfMemory`).
+- **SM4 modes** (`sm4.zig`): `SM4_CFB` (CFB128), `SM4_OFB`, `SM4_CCM`
+  (RFC 3610, 12-byte nonce, 4..16-byte tags), `SM4_KW` (RFC 3394 key wrap) and
+  `SM4_CMAC`/`cmac` (SP 800-38B).
+- **SM2 key formats** (`sm2/keys.zig`): PKCS#8 private keys and
+  SubjectPublicKeyInfo public keys in DER and PEM — byte-identical to OpenSSL's
+  output for the same key, with the embedded public key verified against the
+  private key on decode.
+- **X.509** (`sm2/x509.zig`): `Certificate.parse` (v1–v3, extensions, SM2
+  public keys), `CertificateBuilder` (v3, extensions, SM2-with-SM3),
+  `Crl.parse` with `isRevoked`, `Csr.parse` and `CsrBuilder` (PKCS#10 with
+  `extensionRequest`), `encodeName`/`commonName` for distinguished names, and
+  extension value helpers (`basicConstraintsValue`, `keyUsageValue`,
+  `extKeyUsageValue`, `keyIdentifierValue`).
+- **SM9**: `sm9.standard.verifyBatch` verifies many signatures under one master
+  public key, computing `e(P1, Ppub)` once per batch.
+- **ASN.1 codecs**: `gmlib.der` (Reader/Builder, comptime OID encoding, DER
+  time parsing/formatting) and `gmlib.pem` (RFC 7468).
+- **Interop tooling**: `scripts/sm9_gmssl_interop.sh` +
+  `scripts/sm9_gmssl_interop.zig` cross-validate SM9 against the GmSSL CLI in
+  both directions; committed fixtures from GmSSL and OpenSSL back the new
+  tests in `src/test/`.
+- Tests: `sm3_modes_test.zig`, `sm4_modes_test.zig`, `sm2_keys_test.zig`,
+  `sm2_x509_test.zig`, `sm9_gmssl_interop_test.zig`; new fuzz harnesses for the
+  SM4 AEAD/wrap/CMAC modes, the SM3 KDFs and the DER/PEM/X.509 parsers; new
+  leak-check coverage; new benchmarks (SM4 CCM/CMAC/KW, SM3 CMAC/PBKDF2).
+
+### Changed
+
+- **SM4-GCM GHASH is table-driven**: a 4-bit Shoup table built in `init` and a
+  `u128` polynomial representation replace the bit-at-a-time multiply
+  (`SM4_GCM` no longer keeps an `h: [16]u8` field). GCM 64 KB seal went from
+  4.94 ms to 1.24 ms (~4x); the standard vectors are unchanged.
+- `gmlib.sm2` re-exports `keys` and `x509`; `gmlib` re-exports `der` and `pem`.
+- `docs/standards.md`, `docs/interop.md`, `docs/architecture.md`,
+  `docs/performance.md` and `README.md` document the new APIs, the OpenSSL /
+  GmSSL interoperability matrix and the SM2 X.509 identity difference.
+
+### Security
+
+- `sm3.CMAC`, `SM4_CMAC`, HKDF/PBKDF2 outputs and the PKCS#8 buffers are
+  cleared with `secure.zero` when they hold key material.
+- X.509 / CRL / CSR signature comparisons use the SM2 verifier's constant-time
+  `h` comparison; `SM4_KW.unwrap` checks the RFC 3394 integrity value in
+  constant time and zeroes the output buffer on failure.
+
 ## [0.2.0] - 2026-12-18
 
 Release-readiness work from `ROADMAP.md` Phase 2: versioning, documentation,
@@ -104,6 +162,7 @@ complete.
 - All authentication comparisons use constant-time helpers, guarded by
   `scripts/ct_lint.sh` and `test "Constant-time properties"`.
 
-[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/zhaozg/gm-zig/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/zhaozg/gm-zig/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zhaozg/gm-zig/releases/tag/v0.1.0

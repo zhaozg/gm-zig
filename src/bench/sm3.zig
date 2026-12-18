@@ -104,3 +104,21 @@ pub fn benchSm3Hash10M(allocator: std.mem.Allocator) void {
     prng.random().bytes(data);
     _ = sm3.hash(data);
 }
+
+/// SM3-CMAC over 1 KB
+pub fn benchSm3Cmac1K(allocator: std.mem.Allocator) void {
+    const message = allocator.alloc(u8, 1024) catch return;
+    defer allocator.free(message);
+    var prng = std.Random.DefaultPrng.init(2);
+    prng.random().bytes(message);
+    const tag = sm3.cmac("benchmark key", message);
+    std.mem.doNotOptimizeAway(tag);
+}
+
+/// PBKDF2-HMAC-SM3, 4096 iterations, 32-byte output
+pub fn benchSm3Pbkdf2(allocator: std.mem.Allocator) void {
+    _ = allocator;
+    var dk: [32]u8 = undefined;
+    sm3.pbkdf2Into("password", "salt", 4096, &dk) catch return;
+    std.mem.doNotOptimizeAway(dk);
+}

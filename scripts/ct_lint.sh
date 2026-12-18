@@ -101,7 +101,11 @@ fn_uses src/sm2/encryption.zig    'pub fn decrypt('               'isAllZero'   
 fn_uses src/sm2/encryption.zig    'pub fn encrypt('               'isAllZero'         'secure.isAllZero'
 fn_uses src/sm2/key_exchange.zig  'pub fn verifyKeyConfirmation(' 'constantTimeEqual' 'secure.constantTimeEqual'
 fn_uses src/sm4.zig               'pub fn decrypt(self: *const SM4_GCM' 'constantTimeEqual' 'secure.constantTimeEqual'
-fn_uses src/sm9/standard.zig      'pub fn verify('                'timing_safe\.eql'  'std.crypto.timing_safe.eql'
+# The SM9 signature comparison lives in `verifyWithPrecomputed`, which both
+# `verify` and `verifyBatch` route through (the batch form shares e(P1, Ppub)).
+fn_uses src/sm9/standard.zig      'fn verifyWithPrecomputed('      'timing_safe\.eql'  'std.crypto.timing_safe.eql'
+fn_uses src/sm9/standard.zig      'pub fn verify('                 'verifyWithPrecomputed' 'the shared constant-time verifier'
+fn_uses src/sm9/standard.zig      'pub fn verifyBatch('            'verifyWithPrecomputed' 'the shared constant-time verifier'
 fn_uses src/sm9/standard.zig      'pub fn decrypt('               'timing_safe\.eql'  'std.crypto.timing_safe.eql'
 fn_uses src/sm9/hash.zig          'pub fn kdf('                   'isAllZero'         'secure.isAllZero'
 fn_uses src/zuc.zig               'pub fn verifyMAC('             'constantTimeEqual' 'secure.constantTimeEqual'

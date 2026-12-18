@@ -128,6 +128,45 @@ SM9 decrypt: hello
 ZUC keystream: 27bede74 18082da
 ```
 
+### Keys, certificates and requests
+
+```zig
+const keys = gmlib.sm2.keys;
+const x509 = gmlib.sm2.x509;
+
+// PKCS#8 private key / SPKI public key (DER and PEM, OpenSSL-compatible).
+const pem_key = try keys.encodePrivateKeyPem(allocator, key_pair.private_key);
+defer allocator.free(pem_key);
+
+var decoded = try keys.decodePrivateKeyPem(allocator, pem_key);
+defer decoded.deinit(allocator); // clears the private key
+
+// A self-signed X.509 v3 certificate signed with SM2-with-SM3.
+const name = try x509.encodeName(allocator, &.{
+    .{ .kind = .country, .value = "CN" },
+    .{ .kind = .common_name, .value = "example.test" },
+});
+defer allocator.free(name);
+
+const cert_der = try (x509.CertificateBuilder{
+    .allocator = allocator,
+    .serial = &[_]u8{ 0x01 },
+    .issuer = name,
+    .subject = name,
+    .not_before = 1_797_598_099,
+    .not_after = 1_829_134_099,
+}).toDer(init.io, key_pair);
+defer allocator.free(cert_der);
+
+const cert = try x509.Certificate.parse(cert_der);
+const trusted = try cert.verify(cert.subject_public_key);
+```
+
+`openssl verify -CAfile cert.pem cert.pem` accepts the result (the builder signs
+with the empty SM2 identity, which is what OpenSSL uses for X.509 — see
+[interop.md](interop.md)). CRLs (`x509.Crl`) and PKCS#10 requests
+(`x509.CsrBuilder`) follow the same pattern.
+
 ## 4. Rules of thumb
 
 - **`io` is only for randomness.** `KeyPair.generate`, `sign`, `encrypt`,

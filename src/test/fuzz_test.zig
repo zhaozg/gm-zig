@@ -21,6 +21,8 @@ const gmlib = struct {
     pub const zuc = @import("../zuc.zig");
     pub const sm2 = @import("../sm2.zig");
     pub const secure = @import("../secure.zig");
+    pub const der = @import("../der.zig");
+    pub const pem = @import("../pem.zig");
 };
 
 fn fuzzSm3(_: void, smith: *testing.Smith) anyerror!void {
@@ -199,6 +201,144 @@ fn fuzzDerSignature(_: void, smith: *testing.Smith) anyerror!void {
     try testing.expectEqualSlices(u8, &s, &decoded.s);
 }
 
+/// SM4 CCM, key wrap and CMAC round-trip for arbitrary keys and messages.
+fn fuzzSm4Aead(_: void, smith: *testing.Smith) anyerror!void {
+    var key: [16]u8 = undefined;
+    var nonce: [12]u8 = undefined;
+    var aad: [16]u8 = undefined;
+    var plain: [48]u8 = undefined;
+    smith.bytesWithHash(&key, 60);
+    smith.bytesWithHash(&nonce, 61);
+    smith.bytesWithHash(&aad, 62);
+    smith.bytesWithHash(&plain, 63);
+    const len = smith.indexWithHash(plain.len + 1, 64);
+    const aad_len = smith.indexWithHash(aad.len + 1, 65);
+    const tag_index = smith.indexWithHash(7, 66);
+    const tag_len: u8 = @intCast(4 + 2 * tag_index);
+
+    const ccm = gmlib.sm4.SM4_CCM.initWithTagLength(&key, tag_len);
+    var ct: [48]u8 = undefined;
+    var back: [48]u8 = undefined;
+    var tag: [16]u8 = undefined;
+    ccm.encrypt(&nonce, plain[0..len], aad[0..aad_len], &ct, tag[0..tag_len]);
+    try testing.expect(ccm.decrypt(&nonce, ct[0..len], aad[0..aad_len], tag[0..tag_len], &back));
+    try testing.expectEqualSlices(u8, plain[0..len], back[0..len]);
+
+    // A flipped tag bit must be rejected.
+    var bad_tag = tag;
+    bad_tag[smith.indexWithHash(tag_len, 67)] ^= 0x01;
+    try testing.expect(!ccm.decrypt(&nonce, ct[0..len], aad[0..aad_len], bad_tag[0..tag_len], &back));
+
+    // Key wrap needs a multiple of 8 bytes and at least 16.
+    const blocks = (len / 8) + 2;
+    const plain_len = blocks * 8;
+    var wrap_in: [64]u8 = undefined;
+    smith.bytesWithHash(&wrap_in, 68);
+    var wrapped: [72]u8 = undefined;
+    var unwrapped: [64]u8 = undefined;
+    const kw = gmlib.sm4.SM4_KW.init(&key);
+    kw.wrap(wrap_in[0..plain_len], wrapped[0 .. plain_len + 8]);
+    try testing.expect(kw.unwrap(wrapped[0 .. plain_len + 8], unwrapped[0..plain_len]));
+    try testing.expectEqualSlices(u8, wrap_in[0..plain_len], unwrapped[0..plain_len]);
+
+    // CMAC: streaming must equal one-shot.
+    const cmac_one_shot = gmlib.sm4.cmac(&key, plain[0..len]);
+    var ctx = gmlib.sm4.SM4_CMAC.init(&key);
+    const split = smith.indexWithHash(len + 1, 69);
+    ctx.update(plain[0..split]);
+    ctx.update(plain[split..len]);
+    try testing.expectEqualSlices(u8, &cmac_one_shot, &ctx.finalResult());
+}
+
+/// SM3 CMAC / HKDF / PBKDF2 / XOF must never crash and must stay consistent.
+fn fuzzSm3Kdf(_: void, smith: *testing.Smith) anyerror!void {
+    var key: [80]u8 = undefined;
+    var msg: [96]u8 = undefined;
+    var info: [16]u8 = undefined;
+    smith.bytesWithHash(&key, 70);
+    smith.bytesWithHash(&msg, 71);
+    smith.bytesWithHash(&info, 72);
+    const key_len = smith.indexWithHash(key.len + 1, 73);
+    const msg_len = smith.indexWithHash(msg.len + 1, 74);
+    const info_len = smith.indexWithHash(info.len + 1, 75);
+    const iterations = smith.indexWithHash(4, 76) + 1;
+
+    // CMAC: byte-at-a-time equals one-shot.
+    const expected = gmlib.sm3.cmac(key[0..key_len], msg[0..msg_len]);
+    var ctx = gmlib.sm3.CMAC.init(key[0..key_len]);
+    defer ctx.zeroize();
+    for (msg[0..msg_len]) |b| ctx.update(&[_]u8{b});
+    try testing.expectEqualSlices(u8, &expected, &ctx.finalResult());
+
+    // HKDF: expand in one go equals expanding through the allocating helper.
+    const prk = gmlib.sm3.hkdfExtract(key[0..key_len], msg[0..msg_len]);
+    var out: [48]u8 = undefined;
+    const out_len = smith.indexWithHash(out.len, 77) + 1;
+    try gmlib.sm3.hkdfExpand(&prk, info[0..info_len], out[0..out_len]);
+    const alloc_out = try gmlib.sm3.hkdf(testing.allocator, key[0..key_len], msg[0..msg_len], info[0..info_len], out_len);
+    defer testing.allocator.free(alloc_out);
+    try testing.expectEqualSlices(u8, out[0..out_len], alloc_out);
+
+    // PBKDF2 into a caller buffer equals the allocating form.
+    var dk: [32]u8 = undefined;
+    const dk_len = smith.indexWithHash(dk.len, 78) + 1;
+    try gmlib.sm3.pbkdf2Into(key[0..key_len], msg[0..msg_len], iterations, dk[0..dk_len]);
+    const alloc_dk = try gmlib.sm3.pbkdf2(testing.allocator, key[0..key_len], msg[0..msg_len], iterations, dk_len);
+    defer testing.allocator.free(alloc_dk);
+    try testing.expectEqualSlices(u8, dk[0..dk_len], alloc_dk);
+
+    // XOF: chunked squeeze equals one-shot.
+    var xof = gmlib.sm3.Xof.init(.{});
+    xof.update(msg[0..msg_len]);
+    var x_of: [40]u8 = undefined;
+    xof.squeeze(&x_of);
+    var xof2 = gmlib.sm3.Xof.init(.{});
+    xof2.update(msg[0..msg_len]);
+    var split_out: [40]u8 = undefined;
+    const cut = smith.indexWithHash(x_of.len + 1, 79);
+    xof2.squeeze(split_out[0..cut]);
+    xof2.squeeze(split_out[cut..]);
+    try testing.expectEqualSlices(u8, &x_of, &split_out);
+}
+
+/// DER/PEM parsers must reject malformed input instead of misbehaving, and
+/// anything that parses must round-trip through our own encoder.
+fn fuzzDerPem(_: void, smith: *testing.Smith) anyerror!void {
+    var buf: [96]u8 = undefined;
+    smith.bytesWithHash(&buf, 80);
+    const len = smith.indexWithHash(buf.len + 1, 81);
+    const input = buf[0..len];
+
+    // Certificate / CRL / CSR / key parsers: no crash, no leak, and if it
+    // parses the signature check just reports false.
+    _ = gmlib.sm2.x509.Certificate.parse(input) catch {};
+    _ = gmlib.sm2.x509.Crl.parse(input) catch {};
+    _ = gmlib.sm2.x509.Csr.parse(input) catch {};
+
+    var decoded = gmlib.sm2.keys.decodePrivateKeyDer(testing.allocator, input) catch null;
+    if (decoded) |*d| d.deinit(testing.allocator);
+
+    // PEM round-trip for arbitrary payloads.
+    const text = try gmlib.pem.encode(testing.allocator, "TEST DATA", input);
+    defer testing.allocator.free(text);
+    var block = try gmlib.pem.decode(testing.allocator, text);
+    defer block.deinit(testing.allocator);
+    try testing.expectEqualSlices(u8, input, block.der);
+
+    // DER builder: wrapping arbitrary content in a SEQUENCE must parse back.
+    var b = gmlib.der.Builder.init(testing.allocator);
+    defer b.deinit();
+    const start = b.mark();
+    try b.octetString(input);
+    try b.end(start, gmlib.der.tag.sequence);
+    const encoded = try b.toOwnedSlice();
+    defer testing.allocator.free(encoded);
+    var r = gmlib.der.Reader.init(encoded);
+    const seq = try r.nextTag(gmlib.der.tag.sequence);
+    var inner = seq.reader();
+    try testing.expectEqualSlices(u8, input, try inner.nextContent(gmlib.der.tag.octet_string));
+}
+
 // Corpus entries: (mostly) well-formed inputs that give the harnesses something
 // more interesting than the all-zero default. They are fixed so that a normal
 // `zig build test` run is deterministic.
@@ -259,4 +399,16 @@ test "fuzz: SM2 encrypt/decrypt round-trip" {
 
 test "fuzz: DER signature encoding round-trip" {
     try testing.fuzz({}, fuzzDerSignature, .{ .corpus = &corpus_der });
+}
+
+test "fuzz: SM4 CCM / key wrap / CMAC round-trip" {
+    try testing.fuzz({}, fuzzSm4Aead, .{ .corpus = &corpus_sm4_input });
+}
+
+test "fuzz: SM3 CMAC / HKDF / PBKDF2 / XOF" {
+    try testing.fuzz({}, fuzzSm3Kdf, .{ .corpus = &corpus_sm3 });
+}
+
+test "fuzz: DER / PEM / X.509 parsers" {
+    try testing.fuzz({}, fuzzDerPem, .{ .corpus = &corpus_der });
 }

@@ -1,7 +1,8 @@
 //! SM4 block cipher and its modes of operation (GM/T 0002-2012).
 //!
-//! Modes: ECB, CBC, CTR, GCM and XTS. Keys are 16 bytes (32 for XTS), blocks
-//! are 16 bytes.
+//! Modes: ECB, CBC, CTR, CFB, OFB, GCM, CCM and XTS, plus the key-wrap
+//! construction `SM4_KW` (RFC 3394) and `SM4_CMAC` (SP 800-38B). Keys are 16
+//! bytes (32 for XTS), blocks are 16 bytes.
 //!
 //! ```zig
 //! const gmlib = @import("gmlib");
@@ -22,13 +23,25 @@
 //! var opened: [5]u8 = undefined;
 //! gcm.encrypt(&nonce, "hello", "aad", &sealed, &tag);
 //! const ok = gcm.decrypt(&nonce, &sealed, "aad", &tag, &opened);
+//!
+//! // Authenticated modes report a bad tag / bad wrap by returning `false`.
+//! const ccm = gmlib.sm4.SM4_CCM.init(&key);
+//! var ccm_tag: [16]u8 = undefined;
+//! var sealed_ccm: [16]u8 = undefined;
+//! var opened_ccm: [16]u8 = undefined;
+//! const nonce12 = @as([12]u8, @splat(0));
+//! ccm.encrypt(&nonce12, &block, "aad", &sealed_ccm, &ccm_tag);
+//! const ok_ccm = ccm.decrypt(&nonce12, &sealed_ccm, "aad", &ccm_tag, &opened_ccm);
 //! ```
 //!
-//! Errors: none. The API is infallible; `SM4_GCM.decrypt` reports a bad tag by
-//! returning `false`. Input/output lengths must obey the documented `assert`s
-//! (16-byte multiples for ECB/CBC/XTS, equal lengths for CTR/GCM).
+//! Errors: none. The API is infallible; `SM4_GCM.decrypt`, `SM4_CCM.decrypt`
+//! and `SM4_KW.unwrap` report failure by returning `false`. Input/output
+//! lengths must obey the documented `assert`s (16-byte multiples for
+//! ECB/CBC/XTS and 8-byte multiples for KW, equal lengths for CTR/CFB/OFB/GCM,
+//! CCM messages are at most 2^24-1 bytes).
 
 const std = @import("std");
+const mem = std.mem;
 const assert = std.debug.assert;
 const builtin = @import("builtin");
 const secure = @import("secure.zig");
@@ -433,78 +446,111 @@ pub const SM4_CTR = struct {
     }
 };
 
-/// SM4 in GCM mode (Galois/Counter Mode).
+/// SM4 in GCM mode (Galois/Counter Mode, SP 800-38D).
+///
+/// The GHASH multiplication uses a 4-bit Shoup table built from `H = E_K(0)`
+/// in `init`; the field elements are kept in a `u128` polynomial
+/// representation, which is several times faster than the bit-by-bit version
+/// while staying portable (no CLMUL required).
 ///
 /// Errors: none. `encrypt` panics in debug mode when the output is smaller
 /// than the plaintext; `decrypt` returns `false` for a bad tag and leaves the
 /// plaintext buffer untouched in that case.
 pub const SM4_GCM = struct {
     sm4: SM4,
-    h: [SM4_BLOCK_SIZE]u8, // Hash subkey
+    /// Hash subkey `H = E_K(0)` in the polynomial representation used by
+    /// `ghashMul` (bit 0 = coefficient of x^0).
+    h: u128,
+    /// 4-bit table: `table[i]` is `i·H`, `i` read as a 4-bit polynomial.
+    table: [16]u128,
 
-    /// Initialize a GCM context with key (computes `H = E_K(0)`).
+    /// Initialize a GCM context with key (computes `H = E_K(0)` and the
+    /// GHASH table).
     ///
     /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_GCM {
         const sm4_ctx = SM4.init(key);
-        var h: [SM4_BLOCK_SIZE]u8 = @as([SM4_BLOCK_SIZE]u8, @splat(0));
-        sm4_ctx.encryptBlock(&h, &h);
+        var h_bytes: [SM4_BLOCK_SIZE]u8 = @splat(0);
+        sm4_ctx.encryptBlock(&h_bytes, &h_bytes);
+        const h = blockToPoly(&h_bytes);
+
+        var table: [16]u128 = @splat(0);
+        table[8] = h;
+        table[4] = mulX(table[8]);
+        table[2] = mulX(table[4]);
+        table[1] = mulX(table[2]);
+        for (1..16) |i| {
+            if (i & (i - 1) == 0) continue; // powers of two are set above
+            table[i] = table[i & (i - 1)] ^ table[i & (~i + 1)];
+        }
 
         return .{
             .sm4 = sm4_ctx,
             .h = h,
+            .table = table,
         };
     }
 
-    // GF(2^128) multiplication
-    fn gfMul(x: *const [16]u8, y: *const [16]u8) [16]u8 {
-        var z = @as([16]u8, @splat(0));
-        var v = y.*;
+    /// Multiply `v` by x in GF(2^128) (bit 0 is the constant term).
+    fn mulX(v: u128) u128 {
+        const carry = v >> 127;
+        var out = v << 1;
+        if (carry != 0) out ^= 0x87;
+        return out;
+    }
 
-        for (0..16) |i| {
-            for (0..8) |j| {
-                const bit = 7 - j;
-                if ((x[i] & (@as(u8, 1) << @as(u3, @intCast(bit)))) != 0) {
-                    for (0..16) |k| {
-                        z[k] ^= v[k];
-                    }
-                }
+    /// Map a 16-byte GCM block to the polynomial representation: GCM reads
+    /// the most significant bit of the block as the coefficient of x^0.
+    fn blockToPoly(block: *const [16]u8) u128 {
+        return @bitReverse(mem.readInt(u128, block, .big));
+    }
 
-                // Check if LSB of v is 1
-                const lsb = v[15] & 1;
+    /// Inverse of `blockToPoly`.
+    fn polyToBlock(v: u128, out: *[16]u8) void {
+        mem.writeInt(u128, out, @bitReverse(v), .big);
+    }
 
-                // Right shift v
-                var k: usize = 15;
-                while (k > 0) {
-                    v[k] = (v[k] >> 1) | (v[k - 1] << 7);
-                    k -= 1;
-                }
-                v[0] >>= 1;
-
-                // If LSB was 1, XOR with reduction polynomial
-                if (lsb != 0) {
-                    v[0] ^= 0xE1;
-                }
-            }
+    /// `y · H` with the 4-bit Shoup table.
+    fn ghashMul(self: *const SM4_GCM, y: u128) u128 {
+        var z: u128 = 0;
+        var nibble_index: usize = 0;
+        while (nibble_index < 32) : (nibble_index += 1) {
+            const shift: u7 = @intCast(124 - 4 * nibble_index);
+            const nibble: u4 = @truncate(y >> shift);
+            z = mulX(mulX(mulX(mulX(z))));
+            z ^= self.table[nibble];
         }
-
         return z;
     }
 
-    fn ghash(h: *const [16]u8, data: []const u8) [16]u8 {
-        var y = @as([16]u8, @splat(0));
-
+    /// Absorb `data` (zero-padded to whole blocks) into the GHASH accumulator.
+    fn ghashUpdate(self: *const SM4_GCM, acc: u128, data: []const u8) u128 {
+        var y = acc;
         var i: usize = 0;
-        while (i < data.len) {
-            const remaining = @min(16, data.len - i);
-            for (0..remaining) |j| {
-                y[j] ^= data[i + j];
-            }
-            y = gfMul(&y, h);
-            i += 16;
+        while (i < data.len) : (i += SM4_BLOCK_SIZE) {
+            var block: [SM4_BLOCK_SIZE]u8 = @splat(0);
+            const n = @min(SM4_BLOCK_SIZE, data.len - i);
+            @memcpy(block[0..n], data[i..][0..n]);
+            y = self.ghashMul(y ^ blockToPoly(&block));
         }
-
         return y;
+    }
+
+    /// GHASH over `additional_data` and `ciphertext` plus the length block,
+    /// returning the 16-byte `S` value (before the `E_K(J_0)` mask).
+    fn ghashFinal(self: *const SM4_GCM, additional_data: []const u8, ciphertext: []const u8) [16]u8 {
+        var y: u128 = 0;
+        y = self.ghashUpdate(y, additional_data);
+        y = self.ghashUpdate(y, ciphertext);
+
+        var len_block: [16]u8 = undefined;
+        mem.writeInt(u64, len_block[0..8], @as(u64, additional_data.len) * 8, .big);
+        mem.writeInt(u64, len_block[8..16], @as(u64, ciphertext.len) * 8, .big);
+        y = self.ghashMul(y ^ blockToPoly(&len_block));
+
+        var out: [16]u8 = undefined;
+        polyToBlock(y, &out);
+        return out;
     }
 
     /// Encrypt `plaintext` and authenticate `additional_data`, writing the
@@ -514,12 +560,12 @@ pub const SM4_GCM = struct {
     pub fn encrypt(self: *const SM4_GCM, nonce: *const [12]u8, plaintext: []const u8, additional_data: []const u8, ciphertext: []u8, tag: *[16]u8) void {
         assert(ciphertext.len >= plaintext.len);
 
-        // Construct initial counter block
-        var counter: [16]u8 = @as([16]u8, @splat(0));
+        // J_0 = nonce || 0x00000001
+        var counter: [16]u8 = @splat(0);
         @memcpy(counter[0..12], nonce);
         counter[15] = 1;
 
-        // Encrypt plaintext using CTR mode
+        // Encrypt plaintext using CTR mode starting at inc32(J_0)
         var ctr_counter = counter;
         var keystream: [16]u8 = undefined;
         defer secure.zero(&keystream);
@@ -535,49 +581,12 @@ pub const SM4_GCM = struct {
             i += remaining;
         }
 
-        // Compute GHASH incrementally
-        var y = @as([16]u8, @splat(0));
-
-        // Process additional data
-        i = 0;
-        while (i < additional_data.len) : (i += 16) {
-            var block = @as([16]u8, @splat(0));
-            const remaining = @min(16, additional_data.len - i);
-            @memcpy(block[0..remaining], additional_data[i .. i + remaining]);
-            for (0..16) |j| {
-                y[j] ^= block[j];
-            }
-            y = gfMul(&y, &self.h);
-        }
-
-        // Process ciphertext
-        i = 0;
-        while (i < plaintext.len) : (i += 16) {
-            var block = @as([16]u8, @splat(0));
-            const remaining = @min(16, plaintext.len - i);
-            @memcpy(block[0..remaining], ciphertext[i .. i + remaining]);
-            for (0..16) |j| {
-                y[j] ^= block[j];
-            }
-            y = gfMul(&y, &self.h);
-        }
-
-        // Process length block
-        var len_block: [16]u8 = undefined;
-        std.mem.writeInt(u64, len_block[0..8], @as(u64, additional_data.len) * 8, .big);
-        std.mem.writeInt(u64, len_block[8..16], @as(u64, plaintext.len) * 8, .big);
-        for (0..16) |j| {
-            y[j] ^= len_block[j];
-        }
-        y = gfMul(&y, &self.h);
-
-        // Compute tag: GHASH(H, A, C) XOR E(K, Y0)
-        counter[15] = 1; // Reset to initial counter
+        // Tag: GHASH(H, A, C) XOR E(K, J_0)
+        const s = self.ghashFinal(additional_data, ciphertext[0..plaintext.len]);
         var y0_encrypted: [16]u8 = undefined;
         self.sm4.encryptBlock(&counter, &y0_encrypted);
-
         for (0..16) |j| {
-            tag[j] = y[j] ^ y0_encrypted[j];
+            tag[j] = s[j] ^ y0_encrypted[j];
         }
     }
 
@@ -589,54 +598,17 @@ pub const SM4_GCM = struct {
     pub fn decrypt(self: *const SM4_GCM, nonce: *const [12]u8, ciphertext: []const u8, additional_data: []const u8, tag: *const [16]u8, plaintext: []u8) bool {
         assert(plaintext.len >= ciphertext.len);
 
-        // Verify tag first by computing GHASH incrementally
-        var counter: [16]u8 = @as([16]u8, @splat(0));
+        var counter: [16]u8 = @splat(0);
         @memcpy(counter[0..12], nonce);
         counter[15] = 1;
 
-        // Compute GHASH incrementally
-        var y = @as([16]u8, @splat(0));
-
-        // Process additional data
-        var i: usize = 0;
-        while (i < additional_data.len) : (i += 16) {
-            var block = @as([16]u8, @splat(0));
-            const remaining = @min(16, additional_data.len - i);
-            @memcpy(block[0..remaining], additional_data[i .. i + remaining]);
-            for (0..16) |j| {
-                y[j] ^= block[j];
-            }
-            y = gfMul(&y, &self.h);
-        }
-
-        // Process ciphertext
-        i = 0;
-        while (i < ciphertext.len) : (i += 16) {
-            var block = @as([16]u8, @splat(0));
-            const remaining = @min(16, ciphertext.len - i);
-            @memcpy(block[0..remaining], ciphertext[i .. i + remaining]);
-            for (0..16) |j| {
-                y[j] ^= block[j];
-            }
-            y = gfMul(&y, &self.h);
-        }
-
-        // Process length block
-        var len_block: [16]u8 = undefined;
-        std.mem.writeInt(u64, len_block[0..8], @as(u64, additional_data.len) * 8, .big);
-        std.mem.writeInt(u64, len_block[8..16], @as(u64, ciphertext.len) * 8, .big);
-        for (0..16) |j| {
-            y[j] ^= len_block[j];
-        }
-        y = gfMul(&y, &self.h);
-
-        // Compute tag
+        const s = self.ghashFinal(additional_data, ciphertext);
         var y0_encrypted: [16]u8 = undefined;
         self.sm4.encryptBlock(&counter, &y0_encrypted);
 
         var computed_tag: [16]u8 = undefined;
         for (0..16) |j| {
-            computed_tag[j] = y[j] ^ y0_encrypted[j];
+            computed_tag[j] = s[j] ^ y0_encrypted[j];
         }
 
         // Constant-time comparison
@@ -646,7 +618,7 @@ pub const SM4_GCM = struct {
         var ctr_counter = counter;
         var keystream: [16]u8 = undefined;
         defer secure.zero(&keystream);
-        i = 0;
+        var i: usize = 0;
         while (i < ciphertext.len) {
             self.sm4.encryptBlock(&ctr_counter, &keystream);
             SM4_CTR.incrementCounter(&ctr_counter);
@@ -773,6 +745,554 @@ pub const SM4_XTS = struct {
         }
     }
 };
+
+/// SM4 in CFB mode (128-bit Cipher Feedback, SP 800-38A).
+///
+/// Any input length is accepted (the final block may be partial) and the
+/// feedback register is shifted ciphertext, zero-padded for a partial block;
+/// this matches `openssl enc -sm4-cfb`.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the output is
+/// smaller than the input.
+pub const SM4_CFB = struct {
+    sm4: SM4,
+    iv: [SM4_BLOCK_SIZE]u8,
+
+    /// Initialize a CFB context with key and IV.
+    ///
+    /// Errors: none.
+    pub fn init(key: *const [SM4_KEY_SIZE]u8, iv: *const [SM4_BLOCK_SIZE]u8) SM4_CFB {
+        return .{
+            .sm4 = SM4.init(key),
+            .iv = iv.*,
+        };
+    }
+
+    /// Encrypt `input` into `output` and update the feedback register.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn encrypt(self: *SM4_CFB, input: []const u8, output: []u8) void {
+        assert(output.len >= input.len);
+
+        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&keystream);
+        var i: usize = 0;
+        while (i < input.len) {
+            self.sm4.encryptBlock(&self.iv, &keystream);
+            const n = @min(SM4_BLOCK_SIZE, input.len - i);
+            for (0..n) |j| {
+                output[i + j] = input[i + j] ^ keystream[j];
+            }
+            self.feedback(output[i..][0..n]);
+            i += n;
+        }
+    }
+
+    /// Decrypt `input` into `output` and update the feedback register.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn decrypt(self: *SM4_CFB, input: []const u8, output: []u8) void {
+        assert(output.len >= input.len);
+
+        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&keystream);
+        var i: usize = 0;
+        while (i < input.len) {
+            self.sm4.encryptBlock(&self.iv, &keystream);
+            const n = @min(SM4_BLOCK_SIZE, input.len - i);
+            for (0..n) |j| {
+                output[i + j] = input[i + j] ^ keystream[j];
+            }
+            // In decryption the feedback is the ciphertext, i.e. the input.
+            self.feedback(input[i..][0..n]);
+            i += n;
+        }
+    }
+
+    fn feedback(self: *SM4_CFB, ciphertext: []const u8) void {
+        @memcpy(self.iv[0..ciphertext.len], ciphertext);
+        @memset(self.iv[ciphertext.len..], 0);
+    }
+};
+
+/// SM4 in OFB mode (128-bit Output Feedback, SP 800-38A).
+///
+/// The keystream is generated by repeatedly encrypting the output block, so
+/// encryption and decryption are the same operation and any input length is
+/// accepted. The stream state is kept across calls, which makes the context
+/// usable as a streaming keystream generator.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the output is
+/// smaller than the input.
+pub const SM4_OFB = struct {
+    sm4: SM4,
+    /// Current output block `O_j = E_K(O_{j-1})`, `O_0 = IV`.
+    block: [SM4_BLOCK_SIZE]u8,
+    /// Bytes of `block` already consumed.
+    used: u8,
+
+    /// Initialize an OFB context with key and IV (`O_1 = E_K(IV)`).
+    ///
+    /// Errors: none.
+    pub fn init(key: *const [SM4_KEY_SIZE]u8, iv: *const [SM4_BLOCK_SIZE]u8) SM4_OFB {
+        const sm4_ctx = SM4.init(key);
+        var block: [SM4_BLOCK_SIZE]u8 = iv.*;
+        sm4_ctx.encryptBlock(&block, &block);
+        return .{
+            .sm4 = sm4_ctx,
+            .block = block,
+            .used = 0,
+        };
+    }
+
+    /// XOR `input` with the next keystream bytes, writing `output`.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn encrypt(self: *SM4_OFB, input: []const u8, output: []u8) void {
+        assert(output.len >= input.len);
+
+        for (input, 0..) |b, i| {
+            if (self.used == SM4_BLOCK_SIZE) {
+                self.sm4.encryptBlock(&self.block, &self.block);
+                self.used = 0;
+            }
+            output[i] = b ^ self.block[self.used];
+            self.used += 1;
+        }
+    }
+
+    /// Decrypt `input` into `output` (identical to `encrypt`).
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn decrypt(self: *SM4_OFB, input: []const u8, output: []u8) void {
+        self.encrypt(input, output);
+    }
+};
+
+/// SM4 in CCM mode (Counter with CBC-MAC, RFC 3610).
+///
+/// The nonce is 12 bytes (`L = 3`, so messages are limited to 2^24-1 bytes)
+/// and the tag length is fixed per context: 16 bytes by default, or 4/6/8/10/
+/// 12/14 bytes with `initWithTagLength`.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the output or
+/// tag buffer is too small or the nonce/length preconditions are violated;
+/// `decrypt` returns `false` on a tag mismatch and leaves the plaintext buffer
+/// untouched.
+pub const SM4_CCM = struct {
+    sm4: SM4,
+    tag_len: u8,
+
+    /// Initialize a CCM context with key and the full 16-byte tag.
+    ///
+    /// Errors: none.
+    pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_CCM {
+        return .{
+            .sm4 = SM4.init(key),
+            .tag_len = 16,
+        };
+    }
+
+    /// Initialize a CCM context with key and an explicit tag length.
+    ///
+    /// Errors: none. Panics in debug mode unless `tag_len` is one of 4, 6, 8,
+    /// 10, 12, 14 or 16.
+    pub fn initWithTagLength(key: *const [SM4_KEY_SIZE]u8, tag_len: u8) SM4_CCM {
+        assert(tag_len >= 4 and tag_len <= 16 and tag_len % 2 == 0);
+        return .{
+            .sm4 = SM4.init(key),
+            .tag_len = tag_len,
+        };
+    }
+
+    const Mac = struct {
+        sm4: SM4,
+        x: [SM4_BLOCK_SIZE]u8,
+        buf: [SM4_BLOCK_SIZE]u8,
+        buf_len: u8,
+
+        fn init(sm4: SM4) Mac {
+            return .{
+                .sm4 = sm4,
+                .x = @splat(0),
+                .buf = undefined,
+                .buf_len = 0,
+            };
+        }
+
+        fn compress(self: *Mac) void {
+            var tmp: [SM4_BLOCK_SIZE]u8 = undefined;
+            for (0..SM4_BLOCK_SIZE) |i| tmp[i] = self.x[i] ^ self.buf[i];
+            self.sm4.encryptBlock(&tmp, &self.x);
+        }
+
+        fn write(self: *Mac, data: []const u8) void {
+            var rest = data;
+            while (rest.len > 0) {
+                const n = @min(SM4_BLOCK_SIZE - self.buf_len, rest.len);
+                @memcpy(self.buf[self.buf_len..][0..n], rest[0..n]);
+                self.buf_len += @intCast(n);
+                rest = rest[n..];
+                if (self.buf_len == SM4_BLOCK_SIZE) {
+                    self.compress();
+                    self.buf_len = 0;
+                }
+            }
+        }
+
+        /// Zero-pad the pending partial block and compress it.
+        fn pad(self: *Mac) void {
+            if (self.buf_len == 0) return;
+            @memset(self.buf[self.buf_len..], 0);
+            self.compress();
+            self.buf_len = 0;
+        }
+
+        fn finish(self: *Mac) [SM4_BLOCK_SIZE]u8 {
+            self.pad();
+            return self.x;
+        }
+    };
+
+    /// `A_i = (L - 1) || nonce || i` with a 3-byte counter (`L = 3`).
+    fn counterBlock(nonce: *const [12]u8, i: u32) [SM4_BLOCK_SIZE]u8 {
+        var a: [SM4_BLOCK_SIZE]u8 = undefined;
+        a[0] = 2; // L - 1
+        @memcpy(a[1..13], nonce);
+        a[13] = @truncate(i >> 16);
+        a[14] = @truncate(i >> 8);
+        a[15] = @truncate(i);
+        return a;
+    }
+
+    /// `B_0 = flags || nonce || l(m)`.
+    fn b0(self: *const SM4_CCM, nonce: *const [12]u8, msg_len: usize, aad_len: usize) [SM4_BLOCK_SIZE]u8 {
+        var b: [SM4_BLOCK_SIZE]u8 = undefined;
+        b[0] = (if (aad_len > 0) @as(u8, 0x40) else @as(u8, 0)) |
+            @as(u8, (self.tag_len - 2) / 2) << 3 |
+            2; // L - 1
+        @memcpy(b[1..13], nonce);
+        b[13] = @truncate(msg_len >> 16);
+        b[14] = @truncate(msg_len >> 8);
+        b[15] = @truncate(msg_len);
+        return b;
+    }
+
+    /// Feed `additional_data` with its length prefix and zero-pad the block.
+    fn writeAad(mac: *Mac, additional_data: []const u8) void {
+        if (additional_data.len == 0) return;
+        if (additional_data.len < 0xFF00) {
+            var len_bytes: [2]u8 = undefined;
+            mem.writeInt(u16, &len_bytes, @intCast(additional_data.len), .big);
+            mac.write(&len_bytes);
+        } else {
+            var len_bytes: [6]u8 = undefined;
+            mem.writeInt(u16, len_bytes[0..2], 0xFFFE, .big);
+            mem.writeInt(u32, len_bytes[2..6], @intCast(additional_data.len), .big);
+            mac.write(&len_bytes);
+        }
+        mac.write(additional_data);
+        mac.pad();
+    }
+
+    /// Encrypt `plaintext`, authenticate `additional_data` and write the
+    /// ciphertext plus a `tag.len == self.tag_len` tag.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn encrypt(self: *const SM4_CCM, nonce: *const [12]u8, plaintext: []const u8, additional_data: []const u8, ciphertext: []u8, tag: []u8) void {
+        assert(ciphertext.len >= plaintext.len);
+        assert(tag.len == self.tag_len);
+        assert(plaintext.len <= 0xFF_FFFF);
+
+        // CTR encryption
+        var i: usize = 0;
+        var block_index: u32 = 1;
+        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&keystream);
+        while (i < plaintext.len) : (block_index += 1) {
+            const a = counterBlock(nonce, block_index);
+            self.sm4.encryptBlock(&a, &keystream);
+            const n = @min(SM4_BLOCK_SIZE, plaintext.len - i);
+            for (0..n) |j| {
+                ciphertext[i + j] = plaintext[i + j] ^ keystream[j];
+            }
+            i += n;
+        }
+
+        // CBC-MAC over the plaintext
+        var mac = Mac.init(self.sm4);
+        const b_0 = self.b0(nonce, plaintext.len, additional_data.len);
+        mac.write(&b_0);
+        writeAad(&mac, additional_data);
+        mac.write(plaintext);
+        const x = mac.finish();
+
+        // T = MSB_t(X) XOR MSB_t(S_0)
+        var s0: [SM4_BLOCK_SIZE]u8 = undefined;
+        self.sm4.encryptBlock(&counterBlock(nonce, 0), &s0);
+        for (0..self.tag_len) |j| tag[j] = x[j] ^ s0[j];
+    }
+
+    /// Verify `tag` and, only on success, decrypt `ciphertext` into
+    /// `plaintext`. The tag comparison is constant-time.
+    ///
+    /// Errors: none. Returns `false` when authentication fails (the plaintext
+    /// buffer is left untouched).
+    pub fn decrypt(self: *const SM4_CCM, nonce: *const [12]u8, ciphertext: []const u8, additional_data: []const u8, tag: []const u8, plaintext: []u8) bool {
+        assert(plaintext.len >= ciphertext.len);
+        assert(tag.len == self.tag_len);
+        assert(ciphertext.len <= 0xFF_FFFF);
+
+        // Recompute the MAC from the ciphertext: the plaintext block is
+        // C_i XOR S_i, so the tag can be checked without writing anything to
+        // the caller's buffer first.
+        var mac = Mac.init(self.sm4);
+        const b_0 = self.b0(nonce, ciphertext.len, additional_data.len);
+        mac.write(&b_0);
+        writeAad(&mac, additional_data);
+
+        var i: usize = 0;
+        var block_index: u32 = 1;
+        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&keystream);
+        while (i < ciphertext.len) : (block_index += 1) {
+            const a = counterBlock(nonce, block_index);
+            self.sm4.encryptBlock(&a, &keystream);
+            const n = @min(SM4_BLOCK_SIZE, ciphertext.len - i);
+            var block: [SM4_BLOCK_SIZE]u8 = @splat(0);
+            for (0..n) |j| block[j] = ciphertext[i + j] ^ keystream[j];
+            mac.write(block[0..n]);
+            i += n;
+        }
+        const x = mac.finish();
+
+        var s0: [SM4_BLOCK_SIZE]u8 = undefined;
+        self.sm4.encryptBlock(&counterBlock(nonce, 0), &s0);
+
+        var computed: [SM4_BLOCK_SIZE]u8 = undefined;
+        for (0..self.tag_len) |j| computed[j] = x[j] ^ s0[j];
+        if (!secure.constantTimeEqual(computed[0..self.tag_len], tag[0..self.tag_len])) return false;
+
+        // Tag is good: decrypt with the counter mode keystream.
+        i = 0;
+        block_index = 1;
+        while (i < ciphertext.len) : (block_index += 1) {
+            const a = counterBlock(nonce, block_index);
+            self.sm4.encryptBlock(&a, &keystream);
+            const n = @min(SM4_BLOCK_SIZE, ciphertext.len - i);
+            for (0..n) |j| {
+                plaintext[i + j] = ciphertext[i + j] ^ keystream[j];
+            }
+            i += n;
+        }
+        return true;
+    }
+};
+
+/// SM4 Key Wrap (RFC 3394) — the 128-bit key-encryption-KEK construction used
+/// by CMS/PKCS#11 style key wrapping, with SM4 as the block cipher.
+///
+/// Errors: none. `wrap`/`unwrap` panic in debug mode unless the input is a
+/// multiple of 8 bytes (`>= 16` for `wrap`, `>= 24` for `unwrap`); `unwrap`
+/// returns `false` when the integrity check fails and then leaves the output
+/// buffer zeroed.
+pub const SM4_KW = struct {
+    sm4: SM4,
+
+    /// The RFC 3394 default initial value `0xA6A6A6A6A6A6A6A6`.
+    pub const iv = [8]u8{ 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6, 0xA6 };
+
+    /// Initialize a key-wrap context with the key-encryption key.
+    ///
+    /// Errors: none.
+    pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_KW {
+        return .{ .sm4 = SM4.init(key) };
+    }
+
+    /// Wrap `plaintext` (a multiple of 8 bytes, at least 16) into
+    /// `ciphertext`, which receives `plaintext.len + 8` bytes.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn wrap(self: *const SM4_KW, plaintext: []const u8, ciphertext: []u8) void {
+        assert(plaintext.len % 8 == 0 and plaintext.len >= 16);
+        assert(ciphertext.len >= plaintext.len + 8);
+
+        const n = plaintext.len / 8;
+        @memcpy(ciphertext[8..][0..plaintext.len], plaintext);
+
+        var a: [8]u8 = iv;
+        var block: [16]u8 = undefined;
+        defer secure.zero(&block);
+        var j: usize = 0;
+        while (j < 6) : (j += 1) {
+            var i: usize = 0;
+            while (i < n) : (i += 1) {
+                @memcpy(block[0..8], &a);
+                @memcpy(block[8..16], ciphertext[8 + i * 8 ..][0..8]);
+                self.sm4.encryptBlock(&block, &block);
+                const t: u64 = @as(u64, n * j) + i + 1;
+                mem.writeInt(u64, block[0..8], mem.readInt(u64, block[0..8], .big) ^ t, .big);
+                a = block[0..8].*;
+                @memcpy(ciphertext[8 + i * 8 ..][0..8], block[8..16]);
+            }
+        }
+        @memcpy(ciphertext[0..8], &a);
+    }
+
+    /// Unwrap `ciphertext` (a multiple of 8 bytes, at least 24) into
+    /// `plaintext`, which receives `ciphertext.len - 8` bytes.
+    ///
+    /// Returns `false` when the RFC 3394 integrity check fails; the output
+    /// buffer is zeroed in that case.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
+    pub fn unwrap(self: *const SM4_KW, ciphertext: []const u8, plaintext: []u8) bool {
+        assert(ciphertext.len % 8 == 0 and ciphertext.len >= 24);
+        assert(plaintext.len >= ciphertext.len - 8);
+
+        const n = ciphertext.len / 8 - 1;
+        @memcpy(plaintext[0 .. n * 8], ciphertext[8..]);
+
+        var a: [8]u8 = ciphertext[0..8].*;
+        var block: [16]u8 = undefined;
+        defer secure.zero(&block);
+        var j: usize = 6;
+        while (j > 0) {
+            j -= 1;
+            var i: usize = n;
+            while (i > 0) {
+                i -= 1;
+                const t: u64 = @as(u64, n * j) + i + 1;
+                @memcpy(block[0..8], &a);
+                mem.writeInt(u64, block[0..8], mem.readInt(u64, block[0..8], .big) ^ t, .big);
+                @memcpy(block[8..16], plaintext[i * 8 ..][0..8]);
+                self.sm4.decryptBlock(&block, &block);
+                a = block[0..8].*;
+                @memcpy(plaintext[i * 8 ..][0..8], block[8..16]);
+            }
+        }
+
+        if (!secure.constantTimeEqual(&a, &iv)) {
+            secure.zero(plaintext[0 .. n * 8]);
+            return false;
+        }
+        return true;
+    }
+};
+
+/// SM4-CMAC (NIST SP 800-38B with SM4 as the block cipher).
+///
+/// This is the interoperable CMAC (`openssl mac -cipher SM4-CBC CMAC`); the
+/// SM3-based analogue lives in `sm3.CMAC`.
+///
+/// ```zig
+/// const tag = gmlib.sm4.cmac(key, "message");
+/// ```
+///
+/// Errors: none.
+pub const SM4_CMAC = struct {
+    const Self = @This();
+
+    /// MAC length in bytes (16 when unused capacity is included).
+    pub const mac_length = SM4_BLOCK_SIZE;
+    /// Input block length in bytes.
+    pub const block_length = SM4_BLOCK_SIZE;
+
+    sm4: SM4,
+    k1: [SM4_BLOCK_SIZE]u8,
+    k2: [SM4_BLOCK_SIZE]u8,
+    state: [SM4_BLOCK_SIZE]u8,
+    buf: [SM4_BLOCK_SIZE]u8,
+    buf_len: u8,
+
+    /// Create a CMAC state for `key` and derive the subkeys.
+    ///
+    /// Errors: none.
+    pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_CMAC {
+        const sm4_ctx = SM4.init(key);
+        var l: [SM4_BLOCK_SIZE]u8 = @splat(0);
+        sm4_ctx.encryptBlock(&l, &l);
+        const k1 = dbl(l);
+        return .{
+            .sm4 = sm4_ctx,
+            .k1 = k1,
+            .k2 = dbl(k1),
+            .state = @splat(0),
+            .buf = undefined,
+            .buf_len = 0,
+        };
+    }
+
+    /// Absorb more input into the state.
+    ///
+    /// Errors: none.
+    pub fn update(self: *Self, b: []const u8) void {
+        var rest = b;
+        while (rest.len > 0) {
+            if (self.buf_len == block_length) {
+                self.processBlock(&self.buf, null);
+                self.buf_len = 0;
+            }
+            const n = @min(block_length - self.buf_len, rest.len);
+            @memcpy(self.buf[self.buf_len..][0..n], rest[0..n]);
+            self.buf_len += @intCast(n);
+            rest = rest[n..];
+        }
+    }
+
+    /// Finish and write the 16-byte MAC into `out`.
+    ///
+    /// Errors: none. The state is spent afterwards.
+    pub fn final(self: *Self, out: *[mac_length]u8) void {
+        const complete = self.buf_len == block_length;
+        if (!complete) {
+            self.buf[self.buf_len] = 0x80;
+            @memset(self.buf[self.buf_len + 1 ..], 0);
+        }
+        self.processBlock(&self.buf, if (complete) &self.k1 else &self.k2);
+        out.* = self.state;
+    }
+
+    /// Finish and return the 16-byte MAC.
+    ///
+    /// Errors: none.
+    pub fn finalResult(self: *Self) [mac_length]u8 {
+        var out: [mac_length]u8 = undefined;
+        self.final(&out);
+        return out;
+    }
+
+    fn processBlock(self: *Self, block: *const [block_length]u8, subkey: ?*const [mac_length]u8) void {
+        var m = block.*;
+        for (0..mac_length) |i| {
+            m[i] ^= self.state[i];
+            if (subkey) |sk| m[i] ^= sk[i];
+        }
+        self.sm4.encryptBlock(&m, &self.state);
+    }
+
+    fn dbl(v: [mac_length]u8) [mac_length]u8 {
+        var out: [mac_length]u8 = undefined;
+        var carry: u8 = 0;
+        var i: usize = mac_length;
+        while (i > 0) {
+            i -= 1;
+            out[i] = (v[i] << 1) | carry;
+            carry = v[i] >> 7;
+        }
+        if (v[0] & 0x80 != 0) out[mac_length - 1] ^= 0x87;
+        return out;
+    }
+};
+
+/// One-shot SM4-CMAC of `message` under `key`, 16 bytes.
+///
+/// Errors: none.
+pub fn cmac(key: *const [SM4_KEY_SIZE]u8, message: []const u8) [SM4_CMAC.mac_length]u8 {
+    var ctx = SM4_CMAC.init(key);
+    ctx.update(message);
+    return ctx.finalResult();
+}
 
 // Test vector from GM/T 0002-2012
 test "SM4 Known Answer Test" {

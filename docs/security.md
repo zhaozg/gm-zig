@@ -33,6 +33,10 @@ The following paths clear secrets they own or copy:
 | ZUC | LFSR and register state, AEAD key/IV (`ZUC.zeroize`, `ZUC_AEAD.zeroize`) |
 | SM9 key extraction | `H1` output and intermediate exponents; user private-key structs expose `zeroize` |
 | SM3 HMAC | key-derived pads, inner/outer hash state, inner digest (`sm3.hmac`) |
+| SM3 CMAC | key block, subkeys `K1`/`K2`, chaining state (`CMAC.zeroize`), intermediate blocks |
+| SM3 HKDF / PBKDF2 | PRK, per-block `T(i)` buffers, the derived key on error (`errdefer`) and the HMAC pads |
+| SM3 XOF | message digest, block buffer and hash state (`Xof.zeroize`) |
+| SM4 CMAC / CCM / CFB / OFB | intermediate keystream blocks |
 | ZUC-128 AEAD | encryption/MAC/decryption `ZUC` states (`ZUC_AEAD.seal`/`open`), EEA3 state |
 
 Caller-owned plaintext and caller copies of private keys are not automatically
@@ -51,6 +55,9 @@ Every `allocator.free` site in the library was reviewed for secret material:
 | `sm2/encryption.zig` `Ciphertext.deinit` | `c2` (ciphertext) | no | plain free, documented on the type |
 | `sm2/key_exchange.zig` | `derived_key`, `shared_key` | yes | zeroed (including `errdefer`); `KeyExchangeResult.deinit` zeroes the shared key |
 | `sm2/utils.zig` `encodeSignatureDER` | DER buffer, `r`/`s` copies | no | plain free; signatures are public |
+| `sm2/keys.zig` `encodePrivateKeyDer/Pem` | PKCS#8 DER/PEM buffer | yes | `defer` zeroes then frees; `DecodedPrivateKey.deinit` clears the private key |
+| `sm2/x509.zig` signing | DER signature buffer | no | signatures are public |
+| `sm4.zig` `SM4_KW.unwrap` | output buffer | yes | zeroed when the RFC 3394 integrity check fails |
 | `sm9/standard.zig` `freeZeroed` | `kdf_input`, KDF output `k`, `C2`/plaintext, key-agreement `z` | yes | always zero-then-free |
 | `sm9/hash.zig` `kdf` | output key stream | yes | zeroed on `errdefer` and when the all-zero check rejects the output |
 | `src/main.zig` `freeSensitive` | decrypted plaintext, derived keys | yes | zero then free (demo only) |
@@ -58,6 +65,16 @@ Every `allocator.free` site in the library was reviewed for secret material:
 
 The remaining `allocator.free` calls in `src/` free ciphertexts, DER encodings,
 argument strings and other public data.
+
+### Failure paths that clear output
+
+- `SM4_KW.unwrap` compares the recovered integrity value in constant time and
+  zeroes the caller's plaintext buffer when it does not match.
+- `SM2` decryption, `SM4_GCM.decrypt`, `SM4_CCM.decrypt` and
+  `ZUC_AEAD.open` leave the output buffer untouched on authentication failure.
+- `sm2.x509.Certificate.parse`, `Crl.parse` and `Csr.parse` only report
+  `InvalidEncoding`; `verify` returns `false` for a bad signature without
+  writing anything.
 
 ## Constant-time comparisons
 
@@ -131,8 +148,9 @@ Two source-level lints run in CI on every push:
   ...) reappears in a module that makes authentication decisions;
 - one of the authentication checks (`sm2.signature.verify`,
   `sm2.encryption.decrypt`, `sm2.key_exchange.verifyKeyConfirmation`,
-  `sm4.SM4_GCM.decrypt`, `sm9.standard.verify`/`decrypt`, `sm9.hash.kdf`,
-  `zuc.ZUC.verifyMAC`/`ZUC_AEAD.open`) stops routing through
+  `sm4.SM4_GCM.decrypt`, `sm9.standard.verifyWithPrecomputed` (the comparison
+  both `verify` and `verifyBatch` go through), `sm9.standard.decrypt`,
+  `sm9.hash.kdf`, `zuc.ZUC.verifyMAC`/`ZUC_AEAD.open`) stops routing through
   `secure.constantTimeEqual`, `std.crypto.timing_safe.eql` or
   `secure.isAllZero`;
 - `secure.constantTimeEqual` / `secure.isAllZero` grow an early exit

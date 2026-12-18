@@ -17,7 +17,9 @@ src/
 ├── sm3.zig             # SM3 hash + HMAC
 ├── sm4.zig             # SM4 block cipher + ECB/CBC/CTR/GCM/XTS
 ├── zuc.zig             # ZUC-128, EEA3, EIA3, ZUC-256, ZUC_AEAD
-├── sm2.zig             # namespace: SM2, kp, signature, key_exchange, encryption, utils
+├── der.zig             # ASN.1 DER reader/writer (TLV, OID, time helpers)
+├── pem.zig             # PEM (RFC 7468) encode/decode
+├── sm2.zig             # namespace: SM2, kp, signature, key_exchange, encryption, utils, keys, x509
 │   ├── group.zig       # curve group: Jacobian arithmetic, scalar mul, SEC1
 │   ├── field.zig       # base field Fp
 │   ├── scalar.zig      # scalars mod n, nonce generation
@@ -25,7 +27,9 @@ src/
 │   ├── signature.zig   # GM/T 0003.2 signature
 │   ├── encryption.zig  # GM/T 0003.4 public-key encryption
 │   ├── key_exchange.zig# GM/T 0003.3 key exchange
-│   └── utils.zig       # KDF, ZA user hash, DER signature encoding
+│   ├── utils.zig       # KDF, ZA user hash, DER signature encoding
+│   ├── keys.zig        # PKCS#8 private keys, SPKI public keys (DER + PEM)
+│   └── x509.zig        # certificates, CRLs, PKCS#10 requests
 ├── sm9.zig             # namespace: bn, pairing, standard, hash
 │   ├── bn.zig          # BN254 Fp/Fp2/Fp4/Fp12, G1/G2, comb tables
 │   ├── pairing_bn.zig  # R-ate pairing (Miller loop + final exponentiation)
@@ -50,11 +54,16 @@ src/
    │        │         │            │          │
    └────────┴────┬────┴────────────┘          │
             common.zig, secure.zig, random.zig
+                                            │
+                  der.zig, pem.zig ── sm2/keys.zig, sm2/x509.zig
 ```
 
 - **`secure.zig` and `random.zig` are leaves.** Every module may use them; they
   use nothing from the library. `random.zig` is the only caller of
   `std.Io.random` (enforced by `scripts/security_lint.sh`).
+- **`der.zig` and `pem.zig` are codecs with no library dependencies.**
+  `sm2/keys.zig` and `sm2/x509.zig` build on them (they add the SM2 OIDs and
+  signatures); nothing in `sm3`/`sm4`/`zuc`/`sm9` uses them.
 - **`sm2/` and `sm9/` are self-contained stacks.** `sm2/utils.zig` needs SM3,
   `sm9/hash.zig` needs SM3; nothing in `sm3`, `sm4`, `zuc` depends on the
   public-key modules.

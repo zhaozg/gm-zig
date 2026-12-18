@@ -75,4 +75,5 @@ gh release create v<version> --verify-tag --generate-notes --title "v<version>"
 | Tag | Date | Notes |
 |-----|------|-------|
 | `v0.1.0` | 2026-12-18 | First tagged release; Phase 1 security hardening complete |
+| `v0.3.0` | pending | Phase 3 standard compliance: SM3 CMAC/HKDF/PBKDF2/XOF, SM4 CFB/OFB/CCM/KW/CMAC, SM2 PKCS#8/SPKI/X.509/CRL/CSR, SM9 batch verify + GmSSL interop |
 | `v0.2.0` | 2026-12-18 | Phase 2 release readiness: versioning, docs, property/fuzz tests, coverage and valgrind jobs, CI matrix, benchmark regression detection |

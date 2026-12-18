@@ -105,6 +105,35 @@ benchmark also computes the SM3 user hash, so the sign/verify ratio is slightly
 inflated. The source of the remaining gap is the absence of a GmSSL-style
 windowed/endomorphism/assembly scalar-multiplication backend.
 
+## Phase 3 optimizations (v0.3.0)
+
+### SM4 GCM: 4-bit Shoup GHASH table
+
+The bit-at-a-time GF(2^128) multiply was replaced by a 4-bit Shoup table built
+from `H = E_K(0)` in `SM4_GCM.init` (`src/sm4.zig`). Field elements are kept as
+`u128` in polynomial representation, so each nibble costs four shifts and one
+table XOR instead of 128 byte-wise iterations over 16-byte blocks. No CLMUL is
+required, so the win applies on every target.
+
+| Benchmark | before | after | speed-up |
+|---|---:|---:|---:|
+| SM4 GCM seal 64 KB | 4.94 ms | 1.24 ms | **~4.0x** |
+| SM4 GCM seal 1 KB | ~105 µs | 21.0 µs | **~5.0x** |
+
+The GHASH result is unchanged — the existing GM/T and SP 800-38D vectors in
+`src/test/sm4_test.zig` still pass, plus the new table-driven checks in
+`src/test/sm4_modes_test.zig`.
+
+### New primitives (v0.3.0)
+
+| Benchmark | time/run |
+|---|---:|
+| SM4 CCM seal 1 KB (16-byte tag) | 17.2 µs |
+| SM4 CMAC 1 KB | 8.7 µs |
+| SM4 key wrap 32 B (RFC 3394) | 3.2 µs |
+| SM3 CMAC 1 KB | 3.9 µs |
+| PBKDF2-HMAC-SM3, 4096 iterations, 32 B | 3.82 ms (~0.93 µs/iteration) |
+
 ## Optimization history
 
 SM9 and SM2 performance was improved substantially before the Zig 0.17

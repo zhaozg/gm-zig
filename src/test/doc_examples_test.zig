@@ -12,6 +12,8 @@ const gmlib = struct {
     pub const zuc = @import("../zuc.zig");
     pub const secure = @import("../secure.zig");
     pub const random = @import("../random.zig");
+    pub const der = @import("../der.zig");
+    pub const pem = @import("../pem.zig");
 };
 
 test "sm3 example" {
@@ -22,6 +24,17 @@ test "sm3 example" {
     const streamed = h.finalResult();
     try std.testing.expectEqualSlices(u8, &digest, &streamed);
     _ = gmlib.sm3.hmac("key", "message");
+
+    // Key derivation and MAC constructions.
+    _ = gmlib.sm3.cmac("key", "message");
+    const prk = gmlib.sm3.hkdfExtract("salt", "input key material");
+    var okm: [42]u8 = undefined;
+    gmlib.sm3.hkdfExpand(&prk, "info", &okm) catch unreachable;
+
+    var xof = gmlib.sm3.Xof.init(.{});
+    xof.update("input");
+    var xof_out: [48]u8 = undefined;
+    xof.squeeze(&xof_out);
 }
 
 test "sm4 example" {
@@ -39,6 +52,24 @@ test "sm4 example" {
     var sealed: [5]u8 = undefined;
     var opened: [5]u8 = undefined;
     gcm.encrypt(&nonce, "hello", "aad", &sealed, &tag);
+
+    // CCM: same shape, tag length fixed per context (16 bytes by default).
+    const ccm = gmlib.sm4.SM4_CCM.init(&key);
+    var ccm_tag: [16]u8 = undefined;
+    var sealed_ccm: [16]u8 = undefined;
+    var opened_ccm: [16]u8 = undefined;
+    const nonce12 = @as([12]u8, @splat(0));
+    ccm.encrypt(&nonce12, &block, "aad", &sealed_ccm, &ccm_tag);
+    const ok_ccm = ccm.decrypt(&nonce12, &sealed_ccm, "aad", &ccm_tag, &opened_ccm);
+
+    // CMAC (SP 800-38B) and RFC 3394 key wrap.
+    const mac = gmlib.sm4.cmac(&key, "message");
+    const kw = gmlib.sm4.SM4_KW.init(&key);
+    var wrapped: [24]u8 = undefined;
+    kw.wrap(&block, &wrapped);
+    var unwrapped: [16]u8 = undefined;
+    const kw_ok = kw.unwrap(&wrapped, &unwrapped);
+    _ = .{ mac, ok_ccm, kw_ok };
     const ok = gcm.decrypt(&nonce, &sealed, "aad", &tag, &opened);
     try std.testing.expect(ok);
 }
@@ -127,4 +158,51 @@ test "random example" {
     const io = std.testing.io;
     var nonce: [16]u8 = undefined;
     gmlib.random.bytes(io, &nonce);
+}
+
+test "sm2 keys / x509 example" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const keys = gmlib.sm2.keys;
+    const x509 = gmlib.sm2.x509;
+
+    var key_pair = try gmlib.sm2.KeyPair.generate(io);
+    defer key_pair.zeroize();
+
+    // `sm2/keys.zig` module doc.
+    const der_key = try keys.encodePrivateKeyDer(allocator, key_pair.private_key);
+    defer {
+        gmlib.secure.zero(der_key);
+        allocator.free(der_key);
+    }
+    const pem_key = try keys.encodePrivateKeyPem(allocator, key_pair.private_key);
+    defer {
+        gmlib.secure.zero(pem_key);
+        allocator.free(pem_key);
+    }
+    var decoded = try keys.decodePrivateKeyPem(allocator, pem_key);
+    defer decoded.deinit(allocator);
+
+    // `sm2/x509.zig` module doc.
+    const name = try x509.encodeName(allocator, &.{
+        .{ .kind = .country, .value = "CN" },
+        .{ .kind = .common_name, .value = "example" },
+    });
+    defer allocator.free(name);
+
+    var builder = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = &[_]u8{0x01},
+        .issuer = name,
+        .subject = name,
+        .not_before = 1_797_598_099,
+        .not_after = 1_829_134_099,
+    };
+    const encoded = try builder.toDer(io, key_pair);
+    defer allocator.free(encoded);
+
+    const cert = try x509.Certificate.parse(encoded);
+    const ok = try cert.verify(cert.subject_public_key);
+    try std.testing.expect(ok);
+    _ = &builder;
 }

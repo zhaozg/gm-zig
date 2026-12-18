@@ -1,5 +1,5 @@
 //! SM2 public-key cryptography (GM/T 0003-2012): signature, encryption,
-//! key exchange and key pairs.
+//! key exchange, key pairs and the PKCS#8 / X.509 containers (`keys`, `x509`).
 
 const std = @import("std");
 
@@ -16,6 +16,10 @@ pub const key_exchange = @import("sm2/key_exchange.zig");
 pub const encryption = @import("sm2/encryption.zig");
 /// Shared SM2 helpers: KDF, ZA pre-hash and DER signature encoding.
 pub const utils = @import("sm2/utils.zig");
+/// PKCS#8 private keys and SubjectPublicKeyInfo public keys (DER and PEM).
+pub const keys = @import("sm2/keys.zig");
+/// X.509 certificates, CRLs and PKCS#10 requests.
+pub const x509 = @import("sm2/x509.zig");
 /// Convenience alias of `kp.KeyPair`.
 pub const KeyPair = kp.KeyPair;
 
