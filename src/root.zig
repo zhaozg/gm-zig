@@ -1,3 +1,9 @@
+//! gmlib — Chinese national cryptography (GM/T) primitives in Zig.
+//!
+//! Top-level module aggregating SM2 (signature, encryption, key exchange),
+//! SM3, SM4, SM9, ZUC and the `secure` helpers. The unified error taxonomy for
+//! the public API is [`GmError`].
+
 const std = @import("std");
 
 pub const sm3 = @import("./sm3.zig");
@@ -6,3 +12,138 @@ pub const sm2 = @import("./sm2.zig");
 pub const sm9 = @import("./sm9.zig");
 pub const zuc = @import("./zuc.zig");
 pub const secure = @import("./secure.zig");
+
+/// Unified error taxonomy for the public API.
+///
+/// Every error a public function may return is expected to be one of the names
+/// below (or a `std.crypto` error re-exported in this list), so callers can
+/// reason about failures uniformly instead of matching ad-hoc names.
+/// Modules expose narrower sets that are subsets of this one — for example
+/// `sm9.standard.Error`, `sm9.hash.HashError` and `sm9.pairing.PairingError`
+/// — and the tests at the bottom of this file assert that relationship.
+pub const GmError = error{
+    /// Encoded key, point or signature bytes are malformed (bad tag, wrong
+    /// prefix, trailing garbage, ...).
+    InvalidEncoding,
+    /// A byte string or output length was wrong for the requested operation.
+    InvalidLength,
+    /// An argument was syntactically fine but semantically unusable.
+    InvalidInput,
+    /// A private key, user key, master key or scalar is unusable (zero, or it
+    /// drives the computation to the identity element).
+    InvalidKey,
+    /// A nonce/random scalar is outside [1, n-1], or a derived scalar was zero.
+    InvalidNonce,
+    /// An identity (SM9 ID) is empty or otherwise unusable.
+    InvalidIdentity,
+    /// A curve point is not on the expected curve or not in the subgroup.
+    InvalidPoint,
+    /// An encoded signature could not be parsed (e.g. malformed DER).
+    InvalidSignature,
+    /// Signature or key-confirmation verification failed. Used where an API
+    /// signals verification failure through an error union rather than a bool.
+    VerificationFailed,
+    /// A ciphertext is structurally invalid (bad C1, truncated, ...).
+    InvalidCiphertext,
+    /// A MAC / authentication tag check failed.
+    InvalidMac,
+    /// An empty plaintext or message where the standard forbids it.
+    EmptyMessage,
+    /// Pairing-related computation failed (degenerate input, ...).
+    PairingFailed,
+    /// The KDF produced an all-zero key stream, which SM2/SM9 forbid.
+    KDFComputationFailed,
+    /// A key-exchange role or usage flag was inconsistent with the other side.
+    InvalidRole,
+    /// The identity element was encountered where a non-identity point or
+    /// scalar is required (also produced by `std.crypto` field inversion).
+    IdentityElement,
+    /// No square root exists in the field (from `std.crypto`).
+    NotSquare,
+    /// A field element was not in canonical form (from `std.crypto`).
+    NonCanonical,
+    /// Memory allocation failed.
+    OutOfMemory,
+};
+
+test {
+    std.testing.refAllDecls(@This());
+}
+
+/// Comptime check: every name in `Sub` also appears in [`GmError`].
+fn assertSubsetOfGmError(comptime Sub: type, comptime label: []const u8) void {
+    const supers = errorNames(GmError);
+    for (errorNames(Sub)) |sub| {
+        var found = false;
+        for (supers) |sup| {
+            if (std.mem.eql(u8, sub, sup)) found = true;
+        }
+        if (!found) {
+            @compileError(label ++ ": error `" ++ sub ++ "` is missing from GmError");
+        }
+    }
+}
+
+fn errorNames(comptime E: type) []const [:0]const u8 {
+    return @typeInfo(E).error_set.error_names orelse @compileError("unresolved error set");
+}
+
+/// Comptime check for functions with an inferred error set: whatever they can
+/// return must also be a `GmError` name.
+fn assertFnErrorsSubsetOfGmError(comptime f: anytype, comptime label: []const u8) void {
+    const ret = @typeInfo(@TypeOf(f)).@"fn".return_type.?;
+    assertSubsetOfGmError(@typeInfo(ret).error_union.error_set, label);
+}
+
+test "module error sets are subsets of GmError" {
+    comptime {
+        assertSubsetOfGmError(sm9.standard.Error, "sm9.standard.Error");
+        assertSubsetOfGmError(sm9.hash.HashError, "sm9.hash.HashError");
+        assertSubsetOfGmError(sm9.pairing.PairingError, "sm9.pairing.PairingError");
+    }
+}
+
+test "SM2 inferred error sets are subsets of GmError" {
+    comptime {
+        assertFnErrorsSubsetOfGmError(sm2.signature.sign, "sm2.signature.sign");
+        assertFnErrorsSubsetOfGmError(sm2.signature.verify, "sm2.signature.verify");
+        assertFnErrorsSubsetOfGmError(sm2.encryption.encrypt, "sm2.encryption.encrypt");
+        assertFnErrorsSubsetOfGmError(sm2.encryption.decrypt, "sm2.encryption.decrypt");
+        assertFnErrorsSubsetOfGmError(sm2.utils.kdf, "sm2.utils.kdf");
+        assertFnErrorsSubsetOfGmError(sm2.utils.decodeSignatureDER, "sm2.utils.decodeSignatureDER");
+        assertFnErrorsSubsetOfGmError(sm2.utils.encodeSignatureDER, "sm2.utils.encodeSignatureDER");
+    }
+}
+test "GmError names are unique and capitalized" {
+    const names = errorNames(GmError);
+    for (names, 0..) |a, i| {
+        try std.testing.expect(a.len > 0);
+        try std.testing.expect(std.ascii.isUpper(a[0]));
+        for (names[i + 1 ..]) |b| {
+            try std.testing.expect(!std.mem.eql(u8, a, b));
+        }
+    }
+}
+
+test "SM9 standard error names are pinned" {
+    // Renaming one of these is a public API break.
+    comptime {
+        const expected = [_][]const u8{
+            "EmptyMessage",
+            "InvalidCiphertext",
+            "InvalidIdentity",
+            "InvalidKey",
+            "InvalidLength",
+            "InvalidMac",
+            "InvalidNonce",
+        };
+        const actual = errorNames(sm9.standard.Error);
+        for (expected) |want| {
+            var found = false;
+            for (actual) |err| {
+                if (std.mem.eql(u8, want, err)) found = true;
+            }
+            if (!found) @compileError("sm9.standard.Error no longer has `" ++ want ++ "`");
+        }
+    }
+}

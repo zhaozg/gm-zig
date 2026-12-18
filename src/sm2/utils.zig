@@ -12,7 +12,7 @@ const Buffer = std.ArrayList(u8);
 /// Key Derivation Function (KDF) based on SM3
 /// Implements the KDF function as specified in GM/T 0003.4-2012
 pub fn kdf(allocator: std.mem.Allocator, z: []const u8, klen: usize) ![]u8 {
-    if (klen == 0) return error.InvalidKeyLength;
+    if (klen == 0) return error.InvalidLength;
 
     const v = SM3.digest_length; // 32 bytes for SM3
     const ct_max = (klen + v - 1) / v; // ceil(klen / v)
@@ -170,19 +170,19 @@ pub fn encodeSignatureDER(allocator: std.mem.Allocator, r: [32]u8, s: [32]u8) ![
 /// Input: DER-encoded signature
 /// Output: r and s as 32-byte arrays
 pub fn decodeSignatureDER(der_sig: []const u8) !struct { r: [32]u8, s: [32]u8 } {
-    if (der_sig.len < 6) return error.InvalidDERSignature;
+    if (der_sig.len < 6) return error.InvalidSignature;
 
     var posx: usize = 0;
 
     // Check SEQUENCE tag
-    if (der_sig[posx] != 0x30) return error.InvalidDERSignature;
+    if (der_sig[posx] != 0x30) return error.InvalidSignature;
     posx += 1;
 
     // Read sequence length
     const seq_len = der_sig[posx];
     posx += 1;
 
-    if (posx + seq_len != der_sig.len) return error.InvalidDERSignature;
+    if (posx + seq_len != der_sig.len) return error.InvalidSignature;
 
     // Helper function to decode integer
     const decodeInteger = struct {
@@ -190,15 +190,15 @@ pub fn decodeSignatureDER(der_sig: []const u8) !struct { r: [32]u8, s: [32]u8 } 
             var pos = position.*;
 
             // Check INTEGER tag
-            if (pos >= data.len or data[pos] != 0x02) return error.InvalidDERSignature;
+            if (pos >= data.len or data[pos] != 0x02) return error.InvalidSignature;
             pos += 1;
 
             // Read length
-            if (pos >= data.len) return error.InvalidDERSignature;
+            if (pos >= data.len) return error.InvalidSignature;
             const len = data[pos];
             pos += 1;
 
-            if (pos + len > data.len) return error.InvalidDERSignature;
+            if (pos + len > data.len) return error.InvalidSignature;
 
             var result: [32]u8 = @as([32]u8, @splat(0));
 
@@ -209,7 +209,7 @@ pub fn decodeSignatureDER(der_sig: []const u8) !struct { r: [32]u8, s: [32]u8 } 
             }
 
             const actual_len = pos + len - start_pos;
-            if (actual_len > 32) return error.InvalidDERSignature;
+            if (actual_len > 32) return error.InvalidSignature;
 
             const offset = 32 - actual_len;
             mem.copyForwards(u8, result[offset..], data[start_pos .. pos + len]);
@@ -335,7 +335,7 @@ test "KDF zero length error check" {
     const testing = std.testing;
     const allocator = testing.allocator;
 
-    try testing.expectError(error.InvalidKeyLength, kdf(allocator, "test", 0));
+    try testing.expectError(error.InvalidLength, kdf(allocator, "test", 0));
 }
 
 // 基于算法源码样本数据的用户哈希测试

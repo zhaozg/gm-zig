@@ -157,8 +157,8 @@ test "SM2 encryption error cases" {
     defer ciphertext.deinit(allocator);
 
     // Test using invalid private key (zero private key)
-    // Correction: expect error.InvalidPrivateKey instead of error.IdentityElement
-    try testing.expectError(error.InvalidPrivateKey, encryption.decrypt(allocator, ciphertext, invalid_private));
+    // Correction: expect error.InvalidKey instead of error.IdentityElement
+    try testing.expectError(error.InvalidKey, encryption.decrypt(allocator, ciphertext, invalid_private));
 }
 
 test "SM2 public key creation methods" {
@@ -346,7 +346,7 @@ test "SM2 encryption MAC verification" {
     ciphertext.c3[0] ^= 0x01;
 
     // Decryption should fail due to MAC mismatch
-    try testing.expectError(error.InvalidMAC, encryption.decrypt(allocator, ciphertext, private_key));
+    try testing.expectError(error.InvalidMac, encryption.decrypt(allocator, ciphertext, private_key));
 
     // Restore original MAC
     ciphertext.c3[0] ^= 0x01;
@@ -415,7 +415,7 @@ test "SM2 encryption ciphertext length validation" {
     // Test invalid ciphertext length
     const too_short = @as([50]u8, @splat(0x04)); // Less than minimum 97 bytes
 
-    try testing.expectError(error.InvalidCiphertextLength, encryption.Ciphertext.fromBytes(allocator, &too_short, .c1c3c2));
+    try testing.expectError(error.InvalidLength, encryption.Ciphertext.fromBytes(allocator, &too_short, .c1c3c2));
 }
 
 test "SM2 encryption deterministic properties" {
