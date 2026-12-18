@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] - unreleased
+## [0.4.0] - 2026-12-18
 
 Phase 4 of `ROADMAP.md`: performance. Every change below is portable Zig — no
 assembly, no target intrinsics — and each one is measured against the previous

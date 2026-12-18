@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current version:** 0.4.0 · **Tagged:** `v0.1.0`, `v0.2.0`, `v0.3.0` · **Zig:** 0.17.x · **Tests:** 380 passing
+> **Current version:** 0.4.0 · **Tagged:** `v0.1.0`, `v0.2.0`, `v0.3.0`, `v0.4.0` · **Zig:** 0.17.x · **Tests:** 380 passing
 
 **Scope.** This roadmap covers the library: algorithms, correctness, security,
 performance. Ecosystem work that used to be *Phase 5* — C FFI plus `pkg-config`,
@@ -204,4 +204,4 @@ There is no `CONTRIBUTING.md` yet (tracked in the technical-debt list).
 
 ---
 
-*Last updated: 2026-12-18 (Phase 4 complete in 0.4.0; former Phase 5 dropped)*
+*Last updated: 2026-12-18 (v0.4.0 tagged; former Phase 5 dropped)*
