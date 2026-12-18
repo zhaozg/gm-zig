@@ -225,9 +225,9 @@ for them.
 > (4.1) are marked done only where Zig's portable `@Vector` reaches the goal;
 > the intrinsic/assembly ones are recorded as not planned, because the project
 > targets portable Zig. Numbers are in [docs/performance.md](docs/performance.md):
-> SM9 3.9–10.8x faster than v0.3.0 and 0.28–0.37x of GmSSL, SM4-GCM 1.55x,
-> SM2 verify/encrypt/decrypt 1.3–1.5x, ZUC 1.1–1.2x, SM3 within 0.72–0.83x of
-> GmSSL through GmSSL's own assembly.
+> SM9 3.9–10.8x faster than v0.3.0 and 0.28–0.37x of GmSSL's time, SM4-GCM
+> 1.55x, SM2 verify/encrypt/decrypt 1.3–1.5x, ZUC 1.1–1.2x; SM3 and SM4 are
+> at 0.72–1.05x of GmSSL's assembly-driven timings.
 
 #### 4.1 SIMD Optimizations
 - [x] SM3: AVX2 / NEON vectorized implementation — `sm3.hashMany` runs `simd_lanes` messages through one `@Vector(simd_lanes, u32)` compression function: 8 lanes with AVX2, 4 with SSE2/NEON/WASM `v128` (4.4x for 8 × 1 KB). Portable `@Vector`, no intrinsics

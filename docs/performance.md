@@ -208,7 +208,7 @@ bits a byte shift pushes out of the register (`red8`, i.e. multiplication by
 | Operation | before | after | speed-up |
 |---|---:|---:|---:|
 | SM4 GCM seal 64 KB | 1.282 ms | 0.814 ms | **1.58x** |
-| SM4 GCM seal 1 KB | 20.3 µs | 13.4 µs | **1.51x** |
+| SM4 GCM seal 1 KB | 20.3 µs | 13.2 µs | **1.54x** |
 
 ### ZUC: local-state keystream
 

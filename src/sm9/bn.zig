@@ -602,9 +602,6 @@ pub fn f4Sub(a: Fp4, b: Fp4) Fp4 {
 pub fn f4Neg(a: Fp4) Fp4 {
     return .{ .c1 = f2Neg(a.c1), .c0 = f2Neg(a.c0) };
 }
-fn f4Alpha() Fp2 {
-    return .{ .c1 = 1, .c0 = 0 };
-}
 /// `a * b` in `Fp4` (Karatsuba, using `v^2 = u`).
 pub fn f4Mul(a: Fp4, b: Fp4) Fp4 {
     const t0 = f2Mul(a.c1, b.c1);
@@ -616,7 +613,7 @@ pub fn f4Mul(a: Fp4, b: Fp4) Fp4 {
 }
 /// Multiplicative inverse in `Fp4` (`0` maps to `0`).
 pub fn f4Inv(a: Fp4) Fp4 {
-    const den = f2Sub(f2Mul(f4Alpha(), f2Mul(a.c1, a.c1)), f2Mul(a.c0, a.c0));
+    const den = f2Sub(f2MulU(f2Mul(a.c1, a.c1)), f2Mul(a.c0, a.c0));
     const d = f2Inv(den);
     return .{ .c1 = f2Mul(a.c1, d), .c0 = f2Neg(f2Mul(a.c0, d)) };
 }
