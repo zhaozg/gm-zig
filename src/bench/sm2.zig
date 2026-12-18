@@ -1,6 +1,7 @@
 const std = @import("std");
 const root = @import("../root.zig");
 const sm2 = root.sm2;
+const SM3 = root.sm3.SM3;
 
 var bench_threaded: std.Io.Threaded = .init_single_threaded;
 
@@ -11,12 +12,23 @@ fn getIo() std.Io {
 const small_msg = "Hello SM2!";
 const med_msg = "This is a medium length message for SM2 testing that contains multiple words and sentences to provide a realistic benchmark scenario.";
 
-const sign_options = sm2.signature.SignatureOptions{
-    .user_id = "benchmark@test.com",
-    .hash_type = .sm3,
+/// User ID the benchmark key signs under; `Z_A` (and so the digest) depends on
+/// it.
+const user_id = "benchmark@test.com";
+
+/// Options for the sign/verify benchmarks: the 32-byte digest is precomputed,
+/// so they time the curve arithmetic only — the same quantity the GmSSL
+/// harness measures (`sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`).
+/// Turning a message into that digest is timed separately by
+/// `benchSm2DigestSmall` / `benchSm2DigestMedium`.
+const digest_options = sm2.signature.SignatureOptions{
+    .user_id = user_id,
+    .hash_type = .precomputed,
 };
 
 var key_cache: ?sm2.KeyPair = null;
+var digest_small: ?[32]u8 = null;
+var digest_med: ?[32]u8 = null;
 var sig_small: ?sm2.signature.Signature = null;
 var sig_med: ?sm2.signature.Signature = null;
 var ct_small: ?sm2.encryption.Ciphertext = null;
@@ -27,10 +39,36 @@ fn key() *sm2.KeyPair {
     return &key_cache.?;
 }
 
+/// `e = SM3(Z_A || M)` with `Z_A = SM3(ENTL_A || ID_A || a || b || x_G || y_G ||
+/// x_A || y_A)`: the same computation `signature.sign` / `signature.verify`
+/// perform in `.sm3` mode (see `src/sm2/signature.zig`).
+fn messageDigest(message: []const u8) [32]u8 {
+    const pub_coords = key().public_key.affineCoordinates();
+    const za = sm2.utils.computeUserHash(
+        user_id,
+        pub_coords.x.toBytes(.big),
+        pub_coords.y.toBytes(.big),
+    );
+    var hasher = SM3.init(.{});
+    hasher.update(&za);
+    hasher.update(message);
+    return hasher.finalResult();
+}
+
+fn digestSmall() *const [32]u8 {
+    if (digest_small == null) digest_small = messageDigest(small_msg);
+    return &digest_small.?;
+}
+
+fn digestMedium() *const [32]u8 {
+    if (digest_med == null) digest_med = messageDigest(med_msg);
+    return &digest_med.?;
+}
+
 fn signatureSmall() *sm2.signature.Signature {
     if (sig_small == null) {
         const kp = key();
-        sig_small = sm2.signature.sign(getIo(), small_msg, kp.private_key, kp.public_key, sign_options) catch unreachable;
+        sig_small = sm2.signature.sign(getIo(), digestSmall(), kp.private_key, kp.public_key, digest_options) catch unreachable;
     }
     return &sig_small.?;
 }
@@ -38,7 +76,7 @@ fn signatureSmall() *sm2.signature.Signature {
 fn signatureMedium() *sm2.signature.Signature {
     if (sig_med == null) {
         const kp = key();
-        sig_med = sm2.signature.sign(getIo(), med_msg, kp.private_key, kp.public_key, sign_options) catch unreachable;
+        sig_med = sm2.signature.sign(getIo(), digestMedium(), kp.private_key, kp.public_key, digest_options) catch unreachable;
     }
     return &sig_med.?;
 }
@@ -63,29 +101,42 @@ pub fn benchSm2KeyGen(allocator: std.mem.Allocator) void {
     _ = allocator;
 }
 
-/// SM2 signature benchmark (small message)
+/// SM2 signature benchmark, precomputed digest of the small message
 pub fn benchSm2SignSmall(allocator: std.mem.Allocator) void {
     const kp = key();
-    _ = sm2.signature.sign(getIo(), small_msg, kp.private_key, kp.public_key, sign_options) catch return;
+    _ = sm2.signature.sign(getIo(), digestSmall(), kp.private_key, kp.public_key, digest_options) catch return;
     _ = allocator;
 }
 
-/// SM2 signature benchmark (medium message)
+/// SM2 signature benchmark, precomputed digest of the medium message
 pub fn benchSm2SignMedium(allocator: std.mem.Allocator) void {
     const kp = key();
-    _ = sm2.signature.sign(getIo(), med_msg, kp.private_key, kp.public_key, sign_options) catch return;
+    _ = sm2.signature.sign(getIo(), digestMedium(), kp.private_key, kp.public_key, digest_options) catch return;
     _ = allocator;
 }
 
-/// SM2 signature verification benchmark (small message)
+/// SM2 verification benchmark, precomputed digest of the small message
 pub fn benchSm2VerifySmall(allocator: std.mem.Allocator) void {
-    _ = sm2.signature.verify(small_msg, signatureSmall().*, key().public_key, sign_options) catch false;
+    _ = sm2.signature.verify(digestSmall(), signatureSmall().*, key().public_key, digest_options) catch false;
     _ = allocator;
 }
 
-/// SM2 signature verification benchmark (medium message)
+/// SM2 verification benchmark, precomputed digest of the medium message
 pub fn benchSm2VerifyMedium(allocator: std.mem.Allocator) void {
-    _ = sm2.signature.verify(med_msg, signatureMedium().*, key().public_key, sign_options) catch false;
+    _ = sm2.signature.verify(digestMedium(), signatureMedium().*, key().public_key, digest_options) catch false;
+    _ = allocator;
+}
+
+/// SM2 message → digest benchmark (small message): `Z_A` and
+/// `e = SM3(Z_A || M)`, the hashing the sign/verify benchmarks leave out.
+pub fn benchSm2DigestSmall(allocator: std.mem.Allocator) void {
+    std.mem.doNotOptimizeAway(messageDigest(small_msg));
+    _ = allocator;
+}
+
+/// SM2 message → digest benchmark (medium message)
+pub fn benchSm2DigestMedium(allocator: std.mem.Allocator) void {
+    std.mem.doNotOptimizeAway(messageDigest(med_msg));
     _ = allocator;
 }
 

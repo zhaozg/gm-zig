@@ -297,6 +297,8 @@ fn addAllBenchmarks(bench: *zbench.Benchmark) !void {
     try bench.add("SM2 sign med   ", sm2_bench.benchSm2SignMedium, .{});
     try bench.add("SM2 verify sml ", sm2_bench.benchSm2VerifySmall, .{});
     try bench.add("SM2 verify med ", sm2_bench.benchSm2VerifyMedium, .{});
+    try bench.add("SM2 digest sml ", sm2_bench.benchSm2DigestSmall, .{});
+    try bench.add("SM2 digest med ", sm2_bench.benchSm2DigestMedium, .{});
     try bench.add("SM2 enc small  ", sm2_bench.benchSm2EncryptSmall, .{});
     try bench.add("SM2 enc med    ", sm2_bench.benchSm2EncryptMedium, .{});
     try bench.add("SM2 dec small  ", sm2_bench.benchSm2DecryptSmall, .{});

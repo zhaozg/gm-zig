@@ -46,19 +46,21 @@ codegen for the 64-bit fiat field/point code. SM3 and SM9 use 32-bit and
 codegen change. The benchmark harness also changed from zBench 0.13 to 0.15,
 so small deltas are not pure compiler effects.
 
-Selected current numbers (second 0.17.1 run):
+Selected current numbers (the run recorded in `BenchLog.txt`; SM2 sign/verify
+time a precomputed 32-byte digest, see the GmSSL comparison below):
 
 | Operation | Time |
 |---|---:|
-| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.469 µs / 3.85 µs / 227 µs / 4.04 ms |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 8.17 µs / 511 µs / 8.50 ms |
-| ZUC crypt 1 KB / 64 KB / 1 MB | 4.13 µs / 243 µs / 4.63 ms |
-| SM2 keygen / sign / verify | 26.1 µs / 78.2 µs / 228 µs |
-| SM2 encrypt / decrypt (small) | 238 µs / 184 µs |
-| SM9 pairing | 10.12 ms |
-| SM9 key extract | 0.407 ms |
-| SM9 sign / verify | 11.41 ms / 27.73 ms |
-| SM9 encrypt / decrypt (32 B) | 11.95 ms / 10.66 ms |
+| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.454 µs / 3.55 µs / 212 µs / 3.46 ms |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 6.91 µs / 429 µs / 6.95 ms |
+| ZUC crypt 1 KB / 64 KB / 1 MB | 3.33 µs / 183 µs / 2.73 ms |
+| SM2 keygen / sign / verify | 21.2 µs / 53.6 µs / 137 µs |
+| SM2 digest (small message) | 16.6 µs |
+| SM2 encrypt / decrypt (small) | 160 µs / 123 µs |
+| SM9 pairing | 2.08 ms |
+| SM9 key extract | 0.049 ms |
+| SM9 sign / verify | 4.01 ms / 6.25 ms |
+| SM9 encrypt / decrypt (32 B) | 3.72 ms / 2.20 ms |
 
 ## Comparison with GmSSL 3.3.0-dev
 
@@ -94,19 +96,25 @@ same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 20.8 µs | 2.6x |
-| sign | 85.0 µs | 71.8 µs | 0.84x |
-| verify | 66.9 µs | 153 µs | 2.3x |
-| encrypt (32 B) | 72.4 µs | 164 µs | 2.3x |
-| decrypt (32 B) | 60.3 µs | 125 µs | 2.1x |
+| key generation | 7.86 µs | 21.2 µs | 2.7x |
+| sign | 85.0 µs | 53.6 µs | 0.63x |
+| verify | 66.9 µs | 137 µs | 2.0x |
+| encrypt (32 B) | 72.4 µs | 160 µs | 2.2x |
+| decrypt (32 B) | 60.3 µs | 123 µs | 2.0x |
 
-SM2's GmSSL harness signs/verifies a precomputed digest, while gm-zig's
-benchmark also computes the SM3 user hash, so the sign/verify ratio is slightly
-inflated. The remaining verify/encrypt/decrypt gap is the field arithmetic:
-GmSSL uses `mulx`/`adcx`/`adox` assembly, while `src/sm2/sm2_64.zig` is
-generated portable 64-bit code. SM2 key generation in gm-zig is dominated by
-the system CSPRNG (~18 µs of the 21 µs); the curve operation itself (the
-fixed-base comb) is 2.0 µs.
+Both sides sign and verify a precomputed 32-byte digest: the GmSSL harness
+calls `sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`, and gm-zig's
+benchmarks use `.precomputed`, so the sign/verify rows compare like for like.
+The SM3 step that turns a message into that digest — `Z_A`, then
+`e = SM3(Z_A || M)` — has its own benchmarks (`SM2 digest sml` / `SM2 digest
+med`): 16.6 µs, of which ~15 µs is the field inversion that normalises the
+public key rather than the hashing itself. A caller signing the message
+directly pays sign + digest (70 µs) and verify + digest (154 µs). The remaining
+verify/encrypt/decrypt gap is the field arithmetic: GmSSL uses
+`mulx`/`adcx`/`adox` assembly, while `src/sm2/sm2_64.zig` is generated portable
+64-bit code. SM2 key generation in gm-zig is dominated by the system CSPRNG
+(~18 µs of the 21 µs); the curve operation itself (the fixed-base comb) is
+2.0 µs.
 
 ## Comparison with Tongsuo 8.5.0 (OpenSSL 3.5.4) and Bouncy Castle 1.67
 
@@ -124,15 +132,20 @@ through its lightweight API with a warmed-up JIT.
 | SM4 ECB encrypt 64 KB | 554.7 µs | 762.6 µs | 438.6 µs |
 | SM4-GCM seal 1 KB | 10.4 µs | — | 13.2 µs |
 | SM4-GCM seal 64 KB | 647.7 µs | — | 813.1 µs |
-| SM2 key generation | 400 µs | 570 µs | 20.8 µs |
-| SM2 sign | 415 µs | 1.04 ms | 71.8 µs |
-| SM2 verify | 345 µs | 748 µs | 153 µs |
-| SM2 encrypt (32 B) | 812 µs | 1.72 ms | 164 µs |
-| SM2 decrypt (32 B) | 425 µs | 1.20 ms | 125 µs |
+| SM2 key generation | 400 µs | 570 µs | 21.2 µs |
+| SM2 sign | 415 µs | 1.04 ms | 53.6 µs |
+| SM2 verify | 345 µs | 748 µs | 137 µs |
+| SM2 encrypt (32 B) | 812 µs | 1.72 ms | 160 µs |
+| SM2 decrypt (32 B) | 425 µs | 1.20 ms | 123 µs |
 
 Tongsuo's SM2 numbers include the EVP context setup per operation and its
-generic EC path; its GCM (AESNI-free GHASH over `u128`) is faster than the
-portable Shoup table here, and its SM4 block function is assembly.
+generic EC path; its harness hands its 32-byte buffer to `EVP_PKEY_sign`, so it
+too signs a precomputed digest and the sign/verify rows are directly
+comparable. Bouncy Castle's `SM2Signer` hashes the message inside the timed
+region, so its sign/verify compare against gm-zig sign + digest (70 µs) and
+verify + digest (154 µs). Tongsuo's GCM (AESNI-free GHASH over `u128`) is
+faster than the portable Shoup table here, and its SM4 block function is
+assembly.
 
 ## Phase 4 optimizations (v0.4.0)
 

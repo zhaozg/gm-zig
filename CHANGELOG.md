@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Benchmarks: SM2 sign/verify now time a precomputed digest.** `SM2 sign
+  small`, `SM2 sign med`, `SM2 verify sml` and `SM2 verify med` pass a 32-byte
+  digest with `.precomputed`, the same quantity the GmSSL harness measures
+  (`sm2_do_sign(&key, dgst, &sig)`), so the comparison is like for like and
+  the timings cover the curve arithmetic only. The hashing they used to include
+  — `Z_A = SM3(ENTL_A || ID_A || a || b || x_G || y_G || x_A || y_A)` then
+  `e = SM3(Z_A || M)` — moved to two new benchmarks, `SM2 digest sml` and
+  `SM2 digest med`.
+  *ReleaseFast, small message: sign 70.8 → 53.6 µs, verify 152 → 137 µs — the
+  ~18 µs difference is the digest, which the new benchmarks time at 16.6 µs
+  (most of it the field inversion that normalises the public key).*
+- `docs/performance.md` and `BenchLog.txt` refreshed from the new run; the
+  SM2 comparison with GmSSL, Tongsuo and Bouncy Castle now states which side
+  hashes the message.
+
 ### Fixed
 
 - **CI, `scripts/security_lint.sh`**: the "randomness goes through
