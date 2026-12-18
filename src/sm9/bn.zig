@@ -83,57 +83,56 @@ fn fromLimbs(l: [4]u64) Fp {
         (@as(Fp, l[3]) << 192);
 }
 
+/// Montgomery multiplication: `a * b * R^-1 mod p` with `R = 2^256`.
+///
+/// CIOS form with the 4 limbs unrolled: the product and the reduction share
+/// one 6-limb accumulator, so there is no temporary 9-limb array and no
+/// variable-length carry propagation. The final conditional subtraction is
+/// branchless, so the cost does not depend on the operands.
 fn montMul(a: Fp, b: Fp) Fp {
     const x = toLimbs(a);
     const y = toLimbs(b);
-    var t: [9]u64 = @splat(0);
+    var t: [6]u64 = @splat(0);
 
-    // 4x4 schoolbook product into t[0..8].
-    for (0..4) |i| {
-        var carry: u64 = 0;
-        for (0..4) |j| {
-            const idx = i + j;
-            const prod = @as(u128, x[i]) * y[j] + t[idx] + carry;
-            t[idx] = @truncate(prod);
-            carry = @truncate(prod >> 64);
+    inline for (0..4) |i| {
+        // t += x[i] * y
+        var c: u128 = 0;
+        inline for (0..4) |j| {
+            const s = @as(u128, x[i]) * y[j] + t[j] + c;
+            t[j] = @truncate(s);
+            c = s >> 64;
         }
-        t[i + 4] +%= carry;
+        const top = @as(u128, t[4]) + c;
+        t[4] = @truncate(top);
+        t[5] = @truncate(top >> 64);
+
+        // t = (t + m * p) / 2^64 with m = t[0] * -p^-1 mod 2^64, which zeroes
+        // the lowest limb.
+        const m = t[0] *% MONT_N0;
+        c = (@as(u128, t[0]) + @as(u128, m) * P_LIMBS[0]) >> 64;
+        inline for (1..4) |j| {
+            const s = @as(u128, m) * P_LIMBS[j] + t[j] + c;
+            t[j - 1] = @truncate(s);
+            c = s >> 64;
+        }
+        const top2 = @as(u128, t[4]) + c;
+        t[3] = @truncate(top2);
+        t[4] = t[5] +% @as(u64, @truncate(top2 >> 64));
+        t[5] = 0;
     }
 
-    // Montgomery reduction.
-    var i: usize = 0;
-    while (i < 4) : (i += 1) {
-        const m = t[i] *% MONT_N0;
-        var carry: u64 = 0;
-        for (0..4) |j| {
-            const idx = i + j;
-            const sum = @as(u128, m) * P_LIMBS[j] + t[idx] + carry;
-            t[idx] = @truncate(sum);
-            carry = @truncate(sum >> 64);
-        }
-        var k = i + 4;
-        while (carry != 0 and k < 9) : (k += 1) {
-            const sum = @as(u128, t[k]) + carry;
-            t[k] = @truncate(sum);
-            carry = @truncate(sum >> 64);
-        }
+    // The result is below 2p: subtract p when it fits, in constant time.
+    var r = [5]u64{ t[0], t[1], t[2], t[3], t[4] };
+    var d: [5]u64 = undefined;
+    var borrow: u64 = 0;
+    inline for (0..5) |j| {
+        const pj: u64 = if (j < 4) P_LIMBS[j] else 0;
+        const diff = @as(u128, r[j]) -% pj -% borrow;
+        d[j] = @truncate(diff);
+        borrow = @as(u64, @truncate(diff >> 64)) & 1;
     }
-
-    var r = [5]u64{ t[4], t[5], t[6], t[7], t[8] };
-    // Conditional subtraction if the 5-limb value is >= P.
-    if (r[4] != 0 or r[3] > P_LIMBS[3] or
-        (r[3] == P_LIMBS[3] and r[2] > P_LIMBS[2]) or
-        (r[3] == P_LIMBS[3] and r[2] == P_LIMBS[2] and r[1] > P_LIMBS[1]) or
-        (r[3] == P_LIMBS[3] and r[2] == P_LIMBS[2] and r[1] == P_LIMBS[1] and r[0] >= P_LIMBS[0]))
-    {
-        var borrow: u64 = 0;
-        for (0..5) |j| {
-            const pj: u64 = if (j < 4) P_LIMBS[j] else 0;
-            const diff = @as(u128, r[j]) -% pj -% borrow;
-            r[j] = @truncate(diff);
-            borrow = @as(u64, @truncate(diff >> 64)) & 1;
-        }
-    }
+    const mask: u64 = 0 -% borrow; // borrow == 1 means r < p: keep r
+    inline for (0..5) |j| r[j] = (r[j] & mask) | (d[j] & ~mask);
     return fromLimbs(r[0..4].*);
 }
 
@@ -141,6 +140,22 @@ fn montMul(a: Fp, b: Fp) Fp {
 pub fn mul(a: Fp, b: Fp) Fp {
     // a*b*R^-1 then *R^2*R^-1 = a*b.
     return montMul(montMul(a, b), fromLimbs(MONT_R2));
+}
+/// `2a mod p` — an addition, not a multiplication.
+inline fn dbl(a: Fp) Fp {
+    return add(a, a);
+}
+/// `3a mod p`.
+inline fn trip(a: Fp) Fp {
+    return add(add(a, a), a);
+}
+/// `4a mod p`.
+inline fn quad(a: Fp) Fp {
+    return dbl(dbl(a));
+}
+/// `8a mod p`.
+inline fn oct(a: Fp) Fp {
+    return dbl(quad(a));
 }
 /// `-a mod p` (`0` maps to `0`).
 pub fn neg(a: Fp) Fp {
@@ -219,6 +234,19 @@ pub fn f2Add(a: Fp2, b: Fp2) Fp2 {
 pub fn f2Sub(a: Fp2, b: Fp2) Fp2 {
     return .{ .c1 = sub(a.c1, b.c1), .c0 = sub(a.c0, b.c0) };
 }
+/// `a * u` in `Fp2` (`u^2 = -2`): a swap plus one doubling, no field
+/// multiplication.
+pub inline fn f2MulU(a: Fp2) Fp2 {
+    return .{ .c1 = a.c0, .c0 = neg(dbl(a.c1)) };
+}
+/// `2a` in `Fp2`.
+pub inline fn f2Dbl(a: Fp2) Fp2 {
+    return .{ .c1 = dbl(a.c1), .c0 = dbl(a.c0) };
+}
+/// `3a` in `Fp2`.
+pub inline fn f2Trip(a: Fp2) Fp2 {
+    return .{ .c1 = trip(a.c1), .c0 = trip(a.c0) };
+}
 /// `-a` in `Fp2`.
 pub fn f2Neg(a: Fp2) Fp2 {
     return .{ .c1 = neg(a.c1), .c0 = neg(a.c0) };
@@ -229,12 +257,12 @@ pub fn f2Mul(a: Fp2, b: Fp2) Fp2 {
     const t1 = mul(a.c0, b.c0);
     return .{
         .c1 = sub(sub(mul(add(a.c1, a.c0), add(b.c1, b.c0)), t0), t1),
-        .c0 = sub(t1, mul(2, t0)),
+        .c0 = sub(t1, dbl(t0)),
     };
 }
 /// Multiplicative inverse in `Fp2` (`0` maps to `0`).
 pub fn f2Inv(a: Fp2) Fp2 {
-    const den = sub(neg(mul(2, mul(a.c1, a.c1))), mul(a.c0, a.c0));
+    const den = sub(neg(dbl(mul(a.c1, a.c1))), mul(a.c0, a.c0));
     const d = inv(den);
     return .{ .c1 = mul(a.c1, d), .c0 = neg(mul(a.c0, d)) };
 }
@@ -249,7 +277,7 @@ pub fn f2Eq(a: Fp2, b: Fp2) bool {
 
 /// Square root in `Fp2` (`null` when `a` is not a quadratic residue).
 pub fn f2Sqrt(a: Fp2) ?Fp2 {
-    const t = sub(mul(a.c0, a.c0), mul(2, mul(a.c1, a.c1)));
+    const t = sub(mul(a.c0, a.c0), dbl(mul(a.c1, a.c1)));
     const w = fpSqrt(t) orelse return null;
     var w2 = neg(w);
     if (w2 == 0) w2 = w;
@@ -257,7 +285,7 @@ pub fn f2Sqrt(a: Fp2) ?Fp2 {
     for ([_]Fp{ w, w2 }) |candidate| {
         const v = mul(add(a.c0, candidate), inv2);
         if (fpSqrt(v)) |y| {
-            const denom = mul(2, y);
+            const denom = dbl(y);
             if (denom == 0) return null;
             return .{ .c1 = mul(a.c1, inv(denom)), .c0 = y };
         }
@@ -286,9 +314,9 @@ pub fn g2Add(p: G2, q: G2) G2 {
 
     if (f2Eq(p.x, q.x)) {
         if (!f2Eq(p.y, q.y)) return .{ .x = f2Zero(), .y = f2Zero() };
-        const num = f2Mul(f2Mul(.{ .c1 = 0, .c0 = 3 }, p.x), p.x);
-        const lam = f2Mul(num, f2Inv(f2Mul(.{ .c1 = 0, .c0 = 2 }, p.y)));
-        const x3 = f2Sub(f2Mul(lam, lam), f2Mul(.{ .c1 = 0, .c0 = 2 }, p.x));
+        const num = f2Mul(f2Trip(p.x), p.x);
+        const lam = f2Mul(num, f2Inv(f2Dbl(p.y)));
+        const x3 = f2Sub(f2Mul(lam, lam), f2Dbl(p.x));
         return .{ .x = x3, .y = f2Sub(f2Mul(lam, f2Sub(p.x, x3)), p.y) };
     }
     const lam = f2Mul(f2Sub(q.y, p.y), f2Inv(f2Sub(q.x, p.x)));
@@ -310,6 +338,8 @@ fn selectG2Jac(bit: u1, a: G2Jac, b: G2Jac) G2Jac {
 
 /// See `g1Mul`: the control flow does not depend on `k`.
 pub fn g2Mul(k: Fp, p: G2) G2 {
+    if (f2Eq(p.x, P2.x) and f2Eq(p.y, P2.y)) return g2MulFixed(k);
+
     var r = G2Jac{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
     var i: usize = 256;
     while (i > 0) {
@@ -328,8 +358,8 @@ pub fn g1Add(p: G1, q: G1) G1 {
     if (q.x == 0 and q.y == 0) return p;
     if (p.x == q.x) {
         if (p.y != q.y) return .{ .x = 0, .y = 0 };
-        const lam = mul(mul(3, mul(p.x, p.x)), inv(mul(2, p.y)));
-        const x3 = sub(mul(lam, lam), mul(2, p.x));
+        const lam = mul(trip(mul(p.x, p.x)), inv(dbl(p.y)));
+        const x3 = sub(mul(lam, lam), dbl(p.x));
         return .{ .x = x3, .y = sub(mul(lam, sub(p.x, x3)), p.y) };
     }
     const lam = mul(sub(q.y, p.y), inv(sub(q.x, p.x)));
@@ -346,12 +376,12 @@ fn g1JacDouble(p: G1Jac) G1Jac {
     const b = mul(p.y, p.y);
     const c = mul(b, b);
     const xb = add(p.x, b);
-    const d = mul(2, sub(sub(mul(xb, xb), a), c));
-    const e = mul(3, a);
+    const d = dbl(sub(sub(mul(xb, xb), a), c));
+    const e = trip(a);
     const f = mul(e, e);
-    const x3 = sub(f, mul(2, d));
-    const y3 = sub(mul(e, sub(d, x3)), mul(8, c));
-    const z3 = mul(2, mul(p.y, p.z));
+    const x3 = sub(f, dbl(d));
+    const y3 = sub(mul(e, sub(d, x3)), oct(c));
+    const z3 = dbl(mul(p.y, p.z));
     return .{ .x = x3, .y = y3, .z = z3 };
 }
 
@@ -366,12 +396,12 @@ fn g1JacAddAffine(p: G1Jac, q: G1) G1Jac {
         if (s2 == p.y) return g1JacDouble(p);
         return .{ .x = 0, .y = 0, .z = 0 };
     }
-    const i = mul(4, hh);
+    const i = quad(hh);
     const j = mul(h, i);
-    const r = mul(2, sub(s2, p.y));
+    const r = dbl(sub(s2, p.y));
     const v = mul(p.x, i);
-    const x3 = sub(sub(mul(r, r), j), mul(2, v));
-    const y3 = sub(mul(r, sub(v, x3)), mul(2, mul(p.y, j)));
+    const x3 = sub(sub(mul(r, r), j), dbl(v));
+    const y3 = sub(mul(r, sub(v, x3)), dbl(mul(p.y, j)));
     const z3 = sub(sub(mul(add(p.z, h), add(p.z, h)), z1z1), hh);
     return .{ .x = x3, .y = y3, .z = z3 };
 }
@@ -396,6 +426,10 @@ fn selectG1Jac(bit: u1, a: G1Jac, b: G1Jac) G1Jac {
 /// addition result is picked with a mask instead of a branch. Used with
 /// private keys and nonces, so it must not leak bit values through timing.
 pub fn g1Mul(k: Fp, p: G1) G1 {
+    // The combination table only exists for the generator; the test is on a
+    // public point, so the branch leaks nothing about `k`.
+    if (p.x == P1.x and p.y == P1.y) return g1MulFixed(k);
+
     var r = G1Jac{ .x = 0, .y = 0, .z = 0 };
     var i: usize = 256;
     while (i > 0) {
@@ -408,14 +442,24 @@ pub fn g1Mul(k: Fp, p: G1) G1 {
     return g1JacToAffine(r);
 }
 
-fn f2Double(a: Fp2) Fp2 {
-    return .{ .c1 = add(a.c1, a.c1), .c0 = add(a.c0, a.c0) };
+/// `4a` in `Fp2`.
+pub inline fn f2Quad(a: Fp2) Fp2 {
+    return f2Dbl(f2Dbl(a));
 }
-fn f2Triple(a: Fp2) Fp2 {
-    return f2Add(f2Double(a), a);
+/// `8a` in `Fp2`.
+pub inline fn f2Eight(a: Fp2) Fp2 {
+    return f2Dbl(f2Dbl(f2Dbl(a)));
 }
-fn f2Eight(a: Fp2) Fp2 {
-    return f2Double(f2Double(f2Double(a)));
+/// `a * s` for an `Fp2` element and a base-field scalar.
+pub fn f2Scale(a: Fp2, s: Fp) Fp2 {
+    return .{ .c1 = mul(a.c1, s), .c0 = mul(a.c0, s) };
+}
+/// `1/(-2) mod p`, the constant used to divide an `Fp2` element by `u`
+/// (`u^-1 = u/(-2)`).
+pub const inv_neg2: Fp = (P - 1) / 2;
+/// `a / u` in `Fp2`: `a * u^-1`, one multiplication by a constant.
+pub inline fn f2DivU(a: Fp2) Fp2 {
+    return .{ .c1 = mul(a.c0, inv_neg2), .c0 = a.c1 };
 }
 
 fn g2JacDouble(p: G2Jac) G2Jac {
@@ -423,12 +467,12 @@ fn g2JacDouble(p: G2Jac) G2Jac {
     const a = f2Mul(p.x, p.x);
     const b = f2Mul(p.y, p.y);
     const c = f2Mul(b, b);
-    const d = f2Double(f2Sub(f2Sub(f2Mul(f2Add(p.x, b), f2Add(p.x, b)), a), c));
-    const e = f2Triple(a);
+    const d = f2Dbl(f2Sub(f2Sub(f2Mul(f2Add(p.x, b), f2Add(p.x, b)), a), c));
+    const e = f2Trip(a);
     const f = f2Mul(e, e);
-    const x3 = f2Sub(f, f2Double(d));
+    const x3 = f2Sub(f, f2Dbl(d));
     const y3 = f2Sub(f2Mul(e, f2Sub(d, x3)), f2Eight(c));
-    const z3 = f2Mul(f2Double(p.y), p.z);
+    const z3 = f2Mul(f2Dbl(p.y), p.z);
     return .{ .x = x3, .y = y3, .z = z3 };
 }
 
@@ -443,12 +487,12 @@ fn g2JacAddAffine(p: G2Jac, q: G2) G2Jac {
         if (f2Eq(s2, p.y)) return g2JacDouble(p);
         return .{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
     }
-    const i = f2Double(f2Double(hh));
+    const i = f2Dbl(f2Dbl(hh));
     const j = f2Mul(h, i);
-    const r = f2Double(f2Sub(s2, p.y));
+    const r = f2Dbl(f2Sub(s2, p.y));
     const v = f2Mul(p.x, i);
-    const x3 = f2Sub(f2Sub(f2Mul(r, r), j), f2Double(v));
-    const y3 = f2Sub(f2Mul(r, f2Sub(v, x3)), f2Double(f2Mul(p.y, j)));
+    const x3 = f2Sub(f2Sub(f2Mul(r, r), j), f2Dbl(v));
+    const y3 = f2Sub(f2Mul(r, f2Sub(v, x3)), f2Dbl(f2Mul(p.y, j)));
     const z3 = f2Sub(f2Sub(f2Mul(f2Add(p.z, h), f2Add(p.z, h)), z1z1), hh);
     return .{ .x = x3, .y = y3, .z = z3 };
 }
@@ -573,7 +617,7 @@ pub fn f4Mul(a: Fp4, b: Fp4) Fp4 {
     const t1 = f2Mul(a.c0, b.c0);
     return .{
         .c1 = f2Sub(f2Sub(f2Mul(f2Add(a.c1, a.c0), f2Add(b.c1, b.c0)), t0), t1),
-        .c0 = f2Add(f2Mul(f4Alpha(), t0), t1),
+        .c0 = f2Add(f2MulU(t0), t1),
     };
 }
 /// Multiplicative inverse in `Fp4` (`0` maps to `0`).
@@ -582,8 +626,10 @@ pub fn f4Inv(a: Fp4) Fp4 {
     const d = f2Inv(den);
     return .{ .c1 = f2Mul(a.c1, d), .c0 = f2Neg(f2Mul(a.c0, d)) };
 }
-fn f4ByV(a: Fp4) Fp4 {
-    return f4Mul(a, .{ .c1 = f2One(), .c0 = f2Zero() });
+/// `a * v` in `Fp4` (`v^2 = u`): `(a1 v + a0) v = a1 u + a0 v`, so the
+/// coefficients swap with one multiply-by-`u` instead of a full product.
+pub inline fn f4ByV(a: Fp4) Fp4 {
+    return .{ .c1 = a.c0, .c0 = f2MulU(a.c1) };
 }
 /// True when `a` and `b` are the same `Fp4` element.
 pub fn f4Eq(a: Fp4, b: Fp4) bool {
@@ -659,12 +705,12 @@ const G1_TABLE_WINDOWS = 64;
 const G2_TABLE_WINDOWS = 64;
 
 var g1_table: [G1_TABLE_WINDOWS][16]G1 = undefined;
-var g1_table_ready = false;
-var g1_table_mutex: std.Thread.Mutex = .{};
+var g1_table_ready: std.atomic.Value(bool) = .init(false);
+var g1_table_lock: std.atomic.Value(bool) = .init(false);
 
 var g2_table: [G2_TABLE_WINDOWS][16]G2 = undefined;
-var g2_table_ready = false;
-var g2_table_mutex: std.Thread.Mutex = .{};
+var g2_table_ready: std.atomic.Value(bool) = .init(false);
+var g2_table_lock: std.atomic.Value(bool) = .init(false);
 
 fn batchInvertFp(zs: []Fp) void {
     var prefix: [1024]Fp = undefined;
@@ -739,22 +785,39 @@ fn buildG1Table() void {
     }
 }
 
+/// Build the comb table once per process.
+///
+/// `std.Io.Mutex` needs an `Io` instance the arithmetic helpers do not have, so
+/// the one-time init uses a spin lock: the critical section runs once and the
+/// fast path is a single acquire load.
 fn ensureG1Table() void {
-    if (g1_table_ready) return;
-    g1_table_mutex.lock();
-    defer g1_table_mutex.unlock();
-    if (g1_table_ready) return;
+    if (g1_table_ready.load(.acquire)) return;
+    while (g1_table_lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    defer g1_table_lock.store(false, .release);
+    if (g1_table_ready.load(.monotonic)) return;
     buildG1Table();
-    g1_table_ready = true;
+    g1_table_ready.store(true, .release);
 }
 
+/// `k * P1` from the comb table: 64 mixed additions and no doublings.
+///
+/// The digit of each window is looked up by scanning the whole window with
+/// `selectFp`, and the addition result is picked with a mask when the digit is
+/// zero, so neither the table access nor the addition count depends on `k`.
 fn g1MulFixed(k: Fp) G1 {
     ensureG1Table();
     var r = G1Jac{ .x = 0, .y = 0, .z = 0 };
     var w: usize = 0;
     while (w < G1_TABLE_WINDOWS) : (w += 1) {
         const d: usize = @intCast((k >> @intCast(w * 4)) & 0xf);
-        if (d != 0) r = g1JacAddAffine(r, g1_table[w][d]);
+        var q = G1{ .x = 0, .y = 0 };
+        var i: usize = 1;
+        while (i < 16) : (i += 1) {
+            const m: u1 = @intFromBool(i == d);
+            q.x = selectFp(m, g1_table[w][i].x, q.x);
+            q.y = selectFp(m, g1_table[w][i].y, q.y);
+        }
+        r = selectG1Jac(@intFromBool(d != 0), g1JacAddAffine(r, q), r);
     }
     return g1JacToAffine(r);
 }
@@ -794,22 +857,31 @@ fn buildG2Table() void {
     }
 }
 
+/// Build the comb table once per process (see `ensureG1Table`).
 fn ensureG2Table() void {
-    if (g2_table_ready) return;
-    g2_table_mutex.lock();
-    defer g2_table_mutex.unlock();
-    if (g2_table_ready) return;
+    if (g2_table_ready.load(.acquire)) return;
+    while (g2_table_lock.swap(true, .acquire)) std.atomic.spinLoopHint();
+    defer g2_table_lock.store(false, .release);
+    if (g2_table_ready.load(.monotonic)) return;
     buildG2Table();
-    g2_table_ready = true;
+    g2_table_ready.store(true, .release);
 }
 
+/// `k * P2` from the comb table (see `g1MulFixed`).
 fn g2MulFixed(k: Fp) G2 {
     ensureG2Table();
     var r = G2Jac{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
     var w: usize = 0;
     while (w < G2_TABLE_WINDOWS) : (w += 1) {
         const d: usize = @intCast((k >> @intCast(w * 4)) & 0xf);
-        if (d != 0) r = g2JacAddAffine(r, g2_table[w][d]);
+        var q = G2{ .x = f2Zero(), .y = f2Zero() };
+        var i: usize = 1;
+        while (i < 16) : (i += 1) {
+            const m: u1 = @intFromBool(i == d);
+            q.x = selectFp2(m, g2_table[w][i].x, q.x);
+            q.y = selectFp2(m, g2_table[w][i].y, q.y);
+        }
+        r = selectG2Jac(@intFromBool(d != 0), g2JacAddAffine(r, q), r);
     }
     return g2JacToAffine(r);
 }

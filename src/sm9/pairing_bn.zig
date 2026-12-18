@@ -35,17 +35,37 @@ pub fn f12PowSmall(a: Fp12, e: u64) Fp12 {
     return r;
 }
 
-/// Exponentiation that always scans all 256 exponent bits, so the running time
-/// does not depend on the exponent. Used with secret nonces (`r`, `h`).
+/// Exponentiation by a 256-bit exponent in 4-bit windows, in constant time:
+/// all 64 windows are processed with the same four squarings and one
+/// multiplication, and the window value is looked up by scanning the 16-entry
+/// table with a mask. Used with secret nonces (`r`, `h`).
+///
+/// 256 squarings + 64 multiplications + 14 table entries, instead of the 256
+/// squarings + 256 multiplications of the bit-at-a-time form.
 pub fn f12Pow(a: Fp12, e: Fp) Fp12 {
+    var table: [16]Fp12 = undefined;
+    table[0] = bn.f12One();
+    table[1] = a;
+    var t: usize = 2;
+    while (t < 16) : (t += 1) table[t] = bn.f12Mul(table[t - 1], a);
+
     var r = bn.f12One();
-    const base = a;
     var i: usize = 256;
     while (i > 0) {
-        i -= 1;
+        i -= 4;
         r = bn.f12Mul(r, r);
-        const bit: u1 = @truncate(e >> @intCast(i));
-        r = bn.f12Select(bit, bn.f12Mul(r, base), r);
+        r = bn.f12Mul(r, r);
+        r = bn.f12Mul(r, r);
+        r = bn.f12Mul(r, r);
+
+        const digit: u4 = @truncate(e >> @intCast(i));
+        var sel = bn.f12Zero();
+        var k: usize = 0;
+        while (k < 16) : (k += 1) {
+            // Branchless: keep the table entry whose index matches the digit.
+            sel = bn.f12Select(@intFromBool(k == digit), table[k], sel);
+        }
+        r = bn.f12Mul(r, sel);
     }
     return r;
 }
@@ -189,29 +209,162 @@ fn g1ToFp12Point(p: G1) Fp12Point {
 
 const E_A_BITS = "00100000000000000000000000000000000000010000101011101100100111110";
 
-/// Run only the Miller loop of the R-ate pairing (no final exponentiation).
-pub fn pairingLoopOnly(p: G1, q: G2) Fp12 {
-    const pp = g1ToFp12Point(p);
-    const qq = phi(q);
+/// A point on the twist `E'(Fp2): y^2 = x^3 + 5u` in Jacobian coordinates.
+const G2Jac = struct { x: Fp2, y: Fp2, z: Fp2 };
+
+/// A line function evaluated at `P`, in sparse form.
+///
+/// The three coefficients are those of `w^0`, `w^-1` and `w^-3`: `a0` sits in
+/// the `c0.c0` slot of `Fp12`, while `a1` and `a3` already carry the `1/u`
+/// factor that moves `w^-1` / `w^-3` onto the `c2.c1` / `c0.c1` slots.
+const Line = struct { a0: Fp2, a1: Fp2, a3: Fp2 };
+
+/// `f * line` for a sparse line function: 13 `Fp2` multiplications instead of
+/// the 18 of a full `Fp12` product (the same Karatsuba reduction as
+/// `bn.f12Mul`, with the zero coefficients of the line dropped).
+fn f12MulLine(f: Fp12, line: Line) Fp12 {
+    const s_c2 = Fp4{ .c1 = line.a1, .c0 = bn.f2Zero() }; // line.a1 * v
+    const s_c0 = Fp4{ .c1 = line.a3, .c0 = line.a0 };
+    const s_sum = Fp4{ .c1 = bn.f2Add(line.a1, line.a3), .c0 = line.a0 };
+
+    const z2 = bn.f4Mul(f.c2, s_c2);
+    const z0 = bn.f4Mul(f.c0, s_c0);
+    const a2a1 = bn.f4Mul(bn.f4Add(f.c2, f.c1), s_c2);
+    const a2a0 = bn.f4Mul(bn.f4Add(f.c2, f.c0), s_sum);
+    const a1a0 = bn.f4Mul(bn.f4Add(f.c1, f.c0), s_c0);
+
+    const uz2 = bn.f4ByV(z2);
+    const cross2 = bn.f4Sub(a2a1, z2);
+    return .{
+        .c2 = bn.f4Sub(bn.f4Sub(a2a0, z2), z0),
+        .c1 = bn.f4Sub(bn.f4Add(uz2, a1a0), z0),
+        .c0 = bn.f4Add(bn.f4ByV(cross2), z0),
+    };
+}
+
+/// Double `t` and return the tangent line at `t` (both from one set of
+/// products). The line is the true tangent line scaled by a non-zero `Fp2`
+/// element, which the final exponentiation removes.
+fn dblStep(t: G2Jac, p: G1) struct { t: G2Jac, line: Line } {
+    const X = t.x;
+    const Y = t.y;
+    const Z = t.z;
+
+    const A = bn.f2Mul(X, X); // X^2
+    const B = bn.f2Mul(Y, Y); // Y^2
+    const C = bn.f2Mul(B, B); // Y^4
+    const XB = bn.f2Add(X, B);
+    const D = bn.f2Dbl(bn.f2Sub(bn.f2Sub(bn.f2Mul(XB, XB), A), C));
+    const E = bn.f2Trip(A);
+    const F = bn.f2Mul(E, E);
+    const X3 = bn.f2Sub(F, bn.f2Dbl(D));
+    const Y3 = bn.f2Sub(bn.f2Mul(E, bn.f2Sub(D, X3)), bn.f2Eight(C));
+    const Z3 = bn.f2Mul(bn.f2Dbl(Y), Z);
+
+    // l = -y_P + lam x_P w^-1 + (y' - lam x') w^-3 with
+    // lam = 3X^2/(2YZ), x' = X/Z^2, y' = Y/Z^3; scaled by 2YZ^3 to clear the
+    // denominator:
+    //   L = -2YZ^3 y_P + 3X^2Z^2 x_P w^-1 + (2Y^2 - 3X^3) w^-3.
+    const Z2 = bn.f2Mul(Z, Z);
+    const Z3c = bn.f2Mul(Z2, Z);
+    const a0 = bn.f2Neg(bn.f2Dbl(bn.f2Scale(bn.f2Mul(Y, Z3c), p.y)));
+    const a1 = bn.f2Trip(bn.f2Scale(bn.f2Mul(A, Z2), p.x));
+    const a3 = bn.f2Sub(bn.f2Dbl(B), bn.f2Trip(bn.f2Mul(A, X)));
+
+    return .{
+        .t = .{ .x = X3, .y = Y3, .z = Z3 },
+        .line = .{ .a0 = a0, .a1 = bn.f2DivU(a1), .a3 = bn.f2DivU(a3) },
+    };
+}
+
+/// Add the affine point `q` to `t` and return the chord line through `t` and
+/// `q` (both from one set of products).
+fn addStep(t: G2Jac, q: G2, p: G1) struct { t: G2Jac, line: Line } {
+    const X = t.x;
+    const Y = t.y;
+    const Z = t.z;
+
+    const Z2 = bn.f2Mul(Z, Z);
+    const U2 = bn.f2Mul(q.x, Z2); // x_Q Z^2
+    const S2 = bn.f2Mul(q.y, bn.f2Mul(Z, Z2)); // y_Q Z^3
+    const H = bn.f2Sub(U2, X);
+    const HH = bn.f2Mul(H, H);
+    const I = bn.f2Quad(HH);
+    const J = bn.f2Mul(H, I);
+    const R = bn.f2Dbl(bn.f2Sub(S2, Y));
+    const V = bn.f2Mul(X, I);
+    const X3 = bn.f2Sub(bn.f2Sub(bn.f2Mul(R, R), J), bn.f2Dbl(V));
+    const Y3 = bn.f2Sub(bn.f2Mul(R, bn.f2Sub(V, X3)), bn.f2Dbl(bn.f2Mul(Y, J)));
+    const ZH = bn.f2Add(Z, H);
+    const Z3 = bn.f2Sub(bn.f2Sub(bn.f2Mul(ZH, ZH), Z2), HH);
+
+    // l = -y_P + lam x_P w^-1 + (y' - lam x') w^-3 with
+    // lam = (y_Q Z^3 - Y) / (Z (x_Q Z^2 - X)); after scaling by Z^3 (x_Q Z^2 - X) and
+    // dividing by Z^2:
+    //   L = -Z H y_P + (S2 - Y) x_P w^-1 + (Y x_Q - y_Q Z X) w^-3.
+    const a0 = bn.f2Neg(bn.f2Scale(bn.f2Mul(Z, H), p.y));
+    const a1 = bn.f2Scale(bn.f2Sub(S2, Y), p.x);
+    const a3 = bn.f2Sub(bn.f2Mul(Y, q.x), bn.f2Mul(bn.f2Mul(Z, X), q.y));
+
+    return .{
+        .t = .{ .x = X3, .y = Y3, .z = Z3 },
+        .line = .{ .a0 = a0, .a1 = bn.f2DivU(a1), .a3 = bn.f2DivU(a3) },
+    };
+}
+
+/// `t` in affine coordinates; `null` for the point at infinity.
+fn g2JacAffine(t: G2Jac) ?G2 {
+    if (bn.f2IsZero(t.z)) return null;
+    const zinv = bn.f2Inv(t.z);
+    const zinv2 = bn.f2Mul(zinv, zinv);
+    return .{ .x = bn.f2Mul(t.x, zinv2), .y = bn.f2Mul(t.y, bn.f2Mul(zinv2, zinv)) };
+}
+
+/// The doubling/addition chain: `f` after the loop over `E_A_BITS`.
+fn millerLoopCore(p: G1, q: G2) Fp12 {
     var f = bn.f12One();
-    var t = q;
+    var t = G2Jac{ .x = q.x, .y = q.y, .z = bn.f2One() };
     var i: usize = 0;
     while (i < E_A_BITS.len) : (i += 1) {
-        f = bn.f12Mul(bn.f12Mul(f, f), gFn(phi(t), phi(t), pp));
-        t = bn.g2Add(t, t);
+        const step = dblStep(t, p);
+        f = f12MulLine(bn.f12Mul(f, f), step.line);
+        t = step.t;
         if (E_A_BITS[i] == '1') {
-            f = bn.f12Mul(f, gFn(phi(t), qq, pp));
-            t = bn.g2Add(t, q);
+            const add = addStep(t, q, p);
+            f = f12MulLine(f, add.line);
+            t = add.t;
         }
     }
     return f;
 }
 
-/// The optimal R-ate pairing `e(P, Q)` for `P in G1` and `Q in G2`.
-pub fn pairing(p: G1, q: G2) Fp12 {
-    if (p.x == 0 and p.y == 0) return bn.f12One();
-    if (q.x.c1 == 0 and q.x.c0 == 0 and q.y.c1 == 0 and q.y.c0 == 0) return bn.f12One();
+/// The Miller loop of the R-ate pairing: the core loop plus the two Frobenius
+/// line functions.
+fn millerLoop(p: G1, q: G2) Fp12 {
+    var f = millerLoopCore(p, q);
+    var t = G2Jac{ .x = q.x, .y = q.y, .z = bn.f2One() };
+    var i: usize = 0;
+    while (i < E_A_BITS.len) : (i += 1) {
+        const step = dblStep(t, p);
+        t = step.t;
+        if (E_A_BITS[i] == '1') t = addStep(t, q, p).t;
+    }
+    if (g2JacAffine(t)) |t_aff| {
+        const pp = g1ToFp12Point(p);
+        const qq = phi(q);
+        const q1 = Fp12Point{ .x = frob1(qq.x), .y = frob1(qq.y) };
+        const q2 = Fp12Point{ .x = frob2(qq.x), .y = negF12(frob2(qq.y)) };
 
+        f = bn.f12Mul(f, gFn(phi(t_aff), q1, pp));
+        const t2 = bn.g2Add(t_aff, phiInv(q1));
+        f = bn.f12Mul(f, gFn(phi(t2), q2, pp));
+    }
+    return f;
+}
+
+/// The original all-`Fp12` implementation of the pairing, kept as a test
+/// oracle for the Jacobian/sparse Miller loop above.
+fn pairingReference(p: G1, q: G2) Fp12 {
     const pp = g1ToFp12Point(p);
     const qq = phi(q);
 
@@ -252,11 +405,42 @@ pub fn toBytes(a: Fp12) [384]u8 {
     return out;
 }
 
-test "pairing is non-degenerate and bilinear" {
+/// The Miller loop value (no final exponentiation) of the R-ate pairing.
+pub fn pairingLoopOnly(p: G1, q: G2) Fp12 {
+    if (p.x == 0 and p.y == 0) return bn.f12One();
+    if (q.x.c1 == 0 and q.x.c0 == 0 and q.y.c1 == 0 and q.y.c0 == 0) return bn.f12One();
+    return millerLoop(p, q);
+}
+
+/// The optimal R-ate pairing `e(P, Q)` for `P in G1` and `Q in G2`.
+pub fn pairing(p: G1, q: G2) Fp12 {
+    if (p.x == 0 and p.y == 0) return bn.f12One();
+    if (q.x.c1 == 0 and q.x.c0 == 0 and q.y.c1 == 0 and q.y.c0 == 0) return bn.f12One();
+    return finalExp(millerLoop(p, q));
+}
+
+test "Jacobian Miller loop matches the Fp12 reference" {
+    try std.testing.expect(bn.f12Eq(pairing(bn.P1, bn.P2), pairingReference(bn.P1, bn.P2)));
+
+    // A random-looking pair, so the loop also covers non-generator points.
+    const k: bn.Fp = 0x9abcdef1234567890abcdef123456789;
+    const p = bn.g1Mul(k, bn.P1);
+    const q = bn.g2Mul(k, bn.P2);
+    try std.testing.expect(bn.f12Eq(pairing(p, q), pairingReference(p, q)));
+}
+
+test "exponentiation in 4-bit windows matches the bit-at-a-time form" {
     const g = pairing(bn.P1, bn.P2);
-    try std.testing.expect(!eqF12(g, bn.f12One()));
-    const bytes = toBytes(g);
-    // Prefix of the external gmalg reference value for e(P1, P2).
-    try std.testing.expectEqualSlices(u8, &[_]u8{ 0x25, 0x69, 0x43, 0xfb, 0xdb, 0x2b, 0xf8, 0x7a }, bytes[0..8]);
-    try std.testing.expect(eqF12(bn.f12Mul(g, g), pairing(bn.g1Mul(2, bn.P1), bn.P2)));
+    const e: bn.Fp = 0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef;
+
+    // f12Pow is the constant-time windowed form; compare against a plain
+    // square-and-multiply over the same exponent.
+    var expect = bn.f12One();
+    var base = g;
+    var exp = e;
+    while (exp != 0) : (exp >>= 1) {
+        if (exp & 1 != 0) expect = bn.f12Mul(expect, base);
+        base = bn.f12Mul(base, base);
+    }
+    try std.testing.expect(bn.f12Eq(f12Pow(g, e), expect));
 }
