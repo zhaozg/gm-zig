@@ -293,6 +293,25 @@ pub const SM2 = struct {
         return .{ .x = x, .y = y };
     }
 
+    /// Return the same point in affine form (`z = 1`).
+    ///
+    /// This pays one field inversion now so that every later
+    /// `affineCoordinates`, `toUncompressedSec1` or `Z_A` user hash on the
+    /// point is free: `affineCoordinates` returns at once when `z == 1`. A
+    /// point that is already affine, or the identity element, is returned
+    /// unchanged (no inversion).
+    ///
+    /// `KeyPair` normalises its public key once at generation time for that
+    /// reason; a point from `mul` is Jacobian and would otherwise invert
+    /// again on every signature or verification.
+    ///
+    /// Errors: none.
+    pub fn toAffine(p: SM2) SM2 {
+        if (p.z.isZero() or p.z.equivalent(Fe.one)) return p;
+        const xy = p.affineCoordinates();
+        return .{ .x = xy.x, .y = xy.y, .z = Fe.one, .is_base = p.is_base };
+    }
+
     /// Return true if both coordinate sets represent the same point.
     pub fn equivalent(a: SM2, b: SM2) bool {
         // 都是无穷远点

@@ -198,6 +198,11 @@ const matches = try cert.verifyHostName("api.example.test"); // true
 - **`verify` returns `bool`, not an error** for a bad signature/tag. It only
   errors on malformed input. `sm4.SM4_GCM.decrypt` and `zuc.ZUC.verifyMAC`
   behave the same way.
+- **A `KeyPair`'s public key is affine.** `KeyPair.generate` and
+  `fromPrivateKey` normalise it once (`SM2.toAffine`), so the `Z_A` user hash
+  of every later signature, verification or SEC1 export reads the coordinates
+  without a field inversion. A point you computed yourself with `mul` is
+  Jacobian; call `.toAffine()` on it if you will reuse it.
 - **A key that signs repeatedly should keep a `Signer`.** `signature.sign`
   computes `(1 + d)^-1 mod n` on every call (one scalar inversion);
   `signature.Signer.init(private_key)` caches it and `signer.deinit()` wipes

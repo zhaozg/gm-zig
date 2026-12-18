@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SM2: the public key of a `KeyPair` is stored in affine form.**
+  `SM2.toAffine` returns a point with `z = 1`, paying one field inversion, and
+  `KeyPair.generate` / `KeyPair.fromPrivateKey` / `publicKeyFromPrivateKey`
+  now use it. A scalar multiplication returns Jacobian coordinates, so every
+  `Z_A` user hash (one per signature and per verification), SEC1 export and
+  key-exchange derivation used to invert again; with `z == 1`
+  `affineCoordinates` returns at once. Digest `Z_A` + `e` 10.3 → 1.04 µs,
+  `getPublicKeyUncompressed` 9.7 → 0.02 µs, `.sm3`-mode sign 52.7 → 42.5 µs
+  and verify 131.3 → 120.7 µs. Key generation pays the inversion once,
+  21.1 → 29.1 µs. Points that are already affine (parsed from SEC1 or a
+  certificate) and the identity element are returned unchanged. The window
+  tables of `mulWindow`/`mulWnaf` stay Jacobian: they are rebuilt per call, so
+  normalising them would cost an inversion per call.
 - **SM2 field/scalar inversion: Fermat addition chains instead of `divstep`.**
   `common.Field.invert` ran the fiat binary GCD: 741 constant-time `divstep`
   rounds, 15.2 µs for a 256-bit modulus. `FieldParams.inversion_chain` now lets
@@ -24,7 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   inversion inside the nonce-retry loop, once per attempt and once per
   message, although `d` never changes. It is hoisted out of the loop, and
   `Signer.init(private_key)` / `signer.sign(...)` / `signer.deinit()` (or
-  `zeroize()`) keep it across signatures: 53.6 → 30.2 µs per signature after
+  `zeroize()`) keep it across signatures: 53.6 → ~31 µs per signature after
   the first, the `init` costing one inversion (11.8 µs). `sign` keeps its
   signature and its behaviour. New benchmark row `SM2 sign cache`.
 - **Benchmarks: SM2 sign/verify now time a precomputed digest.** `SM2 sign

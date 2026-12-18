@@ -51,17 +51,22 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 
 | Operation | Time |
 |---|---:|
-| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.454 µs / 3.55 µs / 212 µs / 3.46 ms |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 6.91 µs / 429 µs / 6.95 ms |
-| ZUC crypt 1 KB / 64 KB / 1 MB | 3.33 µs / 183 µs / 2.73 ms |
-| SM2 keygen / sign / verify | 21.1 µs / 44.5 µs / 122 µs |
-| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 30.2 µs |
-| SM2 digest (small message) | 10.3 µs |
-| SM2 encrypt / decrypt (small) | 146 µs / 117 µs |
-| SM9 pairing | 2.08 ms |
-| SM9 key extract | 0.049 ms |
-| SM9 sign / verify | 4.01 ms / 6.25 ms |
-| SM9 encrypt / decrypt (32 B) | 3.72 ms / 2.20 ms |
+| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.445 µs / 3.63 µs / 215 µs / 3.37 ms |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.28 µs / 457 µs / 7.04 ms |
+| ZUC crypt 1 KB / 64 KB / 1 MB | 3.41 µs / 178 µs / 2.72 ms |
+| SM2 keygen / sign / verify | 29.1 µs / 43.1 µs / 123 µs |
+| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 32.1 µs |
+| SM2 digest (small message) | 1.04 µs |
+| SM2 encrypt / decrypt (small) | 146 µs / 120 µs |
+| SM9 pairing | 2.12 ms |
+| SM9 key extract | 0.050 ms |
+| SM9 sign / verify | 3.77 ms / 5.91 ms |
+| SM9 encrypt / decrypt (32 B) | 4.06 ms / 2.44 ms |
+
+SM2 key generation includes the one field inversion that puts the public key in
+affine form (`SM2.toAffine`), and the SM2 digest row is the `Z_A` user hash
+plus `e = SM3(Z_A || M)` on a public key that is already affine — see
+[SM2: a normalised public key](#sm2-a-normalised-public-key).
 
 ## Comparison with GmSSL 3.3.0-dev
 
@@ -97,28 +102,30 @@ same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 21.1 µs | 2.7x |
-| sign | 85.0 µs | 44.5 µs | **0.52x** |
-| sign through a `Signer` | 85.0 µs | 30.2 µs | **0.36x** |
-| verify | 66.9 µs | 122 µs | 1.8x |
+| key generation | 7.86 µs | 29.1 µs | 3.7x |
+| sign | 85.0 µs | 43.1 µs | **0.51x** |
+| sign through a `Signer` | 85.0 µs | 32.1 µs | **0.38x** |
+| verify | 66.9 µs | 123 µs | 1.8x |
 | encrypt (32 B) | 72.4 µs | 146 µs | 2.0x |
-| decrypt (32 B) | 60.3 µs | 117 µs | 1.9x |
+| decrypt (32 B) | 60.3 µs | 120 µs | 2.0x |
 
 Both sides sign and verify a precomputed 32-byte digest: the GmSSL harness
 calls `sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`, and gm-zig's
 benchmarks use `.precomputed`, so the sign/verify rows compare like for like.
 The SM3 step that turns a message into that digest — `Z_A`, then
 `e = SM3(Z_A || M)` — has its own benchmarks (`SM2 digest sml` / `SM2 digest
-med`): 10.3 µs, of which ~9.7 µs is the field inversion that normalises the
-public key rather than the hashing itself (the hashing is 0.9 µs for `Z_A`
-plus 0.2 µs for `e`; a public key that is already affine, as one parsed from
-SEC1 or a certificate is, skips the inversion). A caller signing the message
-directly pays sign + digest (55 µs) and verify + digest (132 µs). The remaining
-verify/encrypt/decrypt gap is the field arithmetic: GmSSL uses
-`mulx`/`adcx`/`adox` assembly, while `src/sm2/sm2_64.zig` is generated portable
-64-bit code. SM2 key generation in gm-zig is dominated by the system CSPRNG
-(~18 µs of the 21 µs); the curve operation itself (the fixed-base comb) is
-2.0 µs.
+med`): 1.04 µs, because the public key is already affine (0.9 µs for `Z_A`
+plus 0.2 µs for `e`; see [SM2: a normalised public
+key](#sm2-a-normalised-public-key)). A caller signing the message directly
+therefore pays sign + digest (43 µs) and verify + digest (123 µs) — the hashing
+is below the noise of the curve arithmetic. The remaining verify/encrypt/decrypt
+gap is the field arithmetic: GmSSL uses `mulx`/`adcx`/`adox` assembly, while
+`src/sm2/sm2_64.zig` is generated portable 64-bit code. SM2 key generation in
+gm-zig is dominated by the system CSPRNG (~18 µs) and the one field inversion
+that normalises the public key (~10 µs); the curve operation itself (the
+fixed-base comb) is 2.0 µs. That inversion is what makes the digest row 1 µs
+instead of 10 µs — the same single inversion, moved from every signature to
+the once-per-key generation.
 
 One caveat on the verify row: `SM2 verify sml` and `SM2 verify med` do
 identical work (the digest is precomputed), yet differ by up to ~10% between
@@ -192,16 +199,48 @@ for keys that sign more than once:
 
 | Operation | before | after | with a `Signer` |
 |---|---:|---:|---:|
-| sign (precomputed digest) | 53.6 µs | 44.5 µs | **30.2 µs** |
+| sign (precomputed digest) | 53.6 µs | 43.1–44.5 µs | **30–32 µs** |
 | verify (precomputed digest) | 136.5 µs | 122 µs | — |
-| digest (small message) | 16.6 µs | 10.3 µs | — |
-| encrypt / decrypt (32 B) | 160 / 123 µs | 146 / 117 µs | — |
+| digest (small message) | 16.6 µs | 10.3 µs → 1.04 µs | — |
+| encrypt / decrypt (32 B) | 160 / 123 µs | 146 / 120 µs | — |
 
 `Signer.init` costs one inversion (11.8 µs), so it pays for itself from the
 second signature on. `signature.sign` keeps its signature and behaviour, and
 now reduces the digest mod `n` (a hash exceeds `n` about once in 2^32; signing
 such a digest used to retry the nonce forever, verifying it returned `false`),
 and rejects `d = n - 1`, where `1 + d = 0` has no inverse (it used to loop).
+
+### SM2: a normalised public key
+
+A scalar multiplication returns Jacobian coordinates, so the public key a
+`KeyPair` holds had a `z` that was neither `0` nor `1`. Everything that needs
+its affine coordinates — the `Z_A` user hash of GM/T 0003.2 in every signature
+and verification, SEC1 export, the key-exchange derivation — then paid a field
+inversion each time. `SM2.toAffine` returns the same point with `z = 1`, paying
+that inversion once, and `KeyPair.generate` / `KeyPair.fromPrivateKey` /
+`publicKeyFromPrivateKey` now store their result that way. A point that is
+already affine (one parsed from SEC1 or a certificate) or the identity element
+is returned unchanged, so nothing is inverted twice.
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| `SM2.toAffine` at key generation | — | +9.7 µs | keygen 21.1 → 29.1 µs |
+| digest `Z_A` + `e` (small message) | 10.3 µs | **1.04 µs** | **9.9x** |
+| `sign`, `.sm3` mode (message → signature) | 52.7 µs | **42.5 µs** | 1.24x |
+| `verify`, `.sm3` mode | 131.3 µs | **120.7 µs** | 1.09x |
+| `getPublicKeyUncompressed` | 9.7 µs | **0.02 µs** | 480x |
+
+The inversion is unchanged in cost (~9.7 µs, above); what changed is that it is
+paid once per key instead of once per operation. Measured on the same key with
+the `.sm3` path, where the digest is part of the timed operation; the
+precomputed-digest benchmarks (`SM2 sign small`, `SM2 verify sml`) never
+touched the public key's `z` and are unchanged.
+
+Two things deliberately stay Jacobian: the window/comb tables of
+`mulWindow`/`mulWnaf` and `verify`'s `tP` chain, where the table is built
+per call — normalising it would cost an inversion per call to save a handful
+of multiplications. Only the long-lived public key is worth normalising,
+because it is reused.
 
 ## Comparison with Tongsuo 8.5.0 (OpenSSL 3.5.4) and Bouncy Castle 1.67
 
@@ -225,14 +264,16 @@ through its lightweight API with a warmed-up JIT.
 | SM2 encrypt (32 B) | 812 µs | 1.72 ms | 160 µs |
 | SM2 decrypt (32 B) | 425 µs | 1.20 ms | 123 µs |
 
-Tongsuo's SM2 numbers include the EVP context setup per operation and its
-generic EC path; its harness hands its 32-byte buffer to `EVP_PKEY_sign`, so it
-too signs a precomputed digest and the sign/verify rows are directly
-comparable. Bouncy Castle's `SM2Signer` hashes the message inside the timed
-region, so its sign/verify compare against gm-zig sign + digest (70 µs) and
-verify + digest (154 µs). Tongsuo's GCM (AESNI-free GHASH over `u128`) is
-faster than the portable Shoup table here, and its SM4 block function is
-assembly.
+The gm-zig column is the v0.4.0 release, kept as the record of that comparison;
+the current numbers are in the tables above (SM2 key generation 29.1 µs, sign
+43.1 µs, verify 123 µs, encrypt 146 µs, decrypt 120 µs). Tongsuo's SM2 numbers
+include the EVP context setup per operation and its generic EC path; its
+harness hands its 32-byte buffer to `EVP_PKEY_sign`, so it too signs a
+precomputed digest and the sign/verify rows are directly comparable. Bouncy
+Castle's `SM2Signer` hashes the message inside the timed region, so its
+sign/verify compare against gm-zig sign + digest (43 µs) and verify + digest
+(123 µs). Tongsuo's GCM (AESNI-free GHASH over `u128`) is faster than the
+portable Shoup table here, and its SM4 block function is assembly.
 
 ## Phase 4 optimizations (v0.4.0)
 
@@ -283,10 +324,10 @@ window table and the public wNAF table are kept in Jacobian coordinates,
 because normalising them costs a 15 µs field inversion — more than the extra
 multiplications the un-normalised additions cost; and the doubling computes
 `3(X-Z²)(X+Z²)` with additions. (`affineCoordinates` also returns at once for a
-point whose `z` is one, so a public key parsed from SEC1 or a certificate —
-which is affine — costs the `Z_A` user hash no inversion. The `KeyPair` of
-`generate`/`fromPrivateKey` is still Jacobian and does pay one inversion per
-`Z_A`.)
+point whose `z` is one; since `KeyPair` normalises its public key with
+`SM2.toAffine`, and a key parsed from SEC1 or a certificate is affine to begin
+with, the `Z_A` user hash of a signature costs no inversion — see
+[SM2: a normalised public key](#sm2-a-normalised-public-key).)
 
 | Operation | before | after | speed-up |
 |---|---:|---:|---:|

@@ -391,3 +391,28 @@ test "SM2 signature rejects d = n - 1" {
     try testing.expectError(error.InvalidKey, signature.sign(io, "m", d, public_key, .{}));
     try testing.expectError(error.InvalidKey, signature.Signer.init(d));
 }
+
+test "SM2 signature is the same for a Jacobian and an affine public key" {
+    // `KeyPair` stores its public key in affine form; a point straight from
+    // `mul` is Jacobian. Both must hash to the same Z_A, so a signature made
+    // with one verifies under the other.
+    const key_pair = try KeyPair.generate(testing.io);
+    const jacobian = try SM2.SM2.basePoint.mul(key_pair.private_key, .big);
+    try testing.expect(jacobian.z.equivalent(SM2.SM2.Fe.one) == false);
+
+    const sig = try signature.sign(testing.io, "affine vs jacobian", key_pair.private_key, key_pair.public_key, .{});
+    try testing.expect(try signature.verify("affine vs jacobian", sig, jacobian, .{}));
+    try testing.expect(try signature.verify("affine vs jacobian", sig, key_pair.public_key, .{}));
+
+    // The digest itself is form-independent.
+    const pub_xy = key_pair.public_key.affineCoordinates();
+    const jac_xy = jacobian.affineCoordinates();
+    try testing.expect(pub_xy.x.equivalent(jac_xy.x) and pub_xy.y.equivalent(jac_xy.y));
+
+    // Signing through a Signer (cached (1+d)^-1) gives a verifiable signature
+    // with the normalised key too.
+    var signer = try signature.Signer.init(key_pair.private_key);
+    defer signer.deinit();
+    const sig2 = try signer.sign(testing.io, "affine vs jacobian", key_pair.public_key, .{});
+    try testing.expect(try signature.verify("affine vs jacobian", sig2, jacobian, .{}));
+}
