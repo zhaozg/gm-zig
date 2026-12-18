@@ -7,6 +7,12 @@ const sm4 = root.sm4;
 const sm2 = root.sm2;
 const zuc = root.zuc;
 const sm9 = root.sm9;
+/// Free a heap buffer that held sensitive material (plaintext, derived keys,
+/// shared secrets): wipe it before handing it back to the allocator.
+fn freeSensitive(allocator: std.mem.Allocator, buf: []u8) void {
+    root.secure.zero(buf);
+    allocator.free(buf);
+}
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
@@ -37,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
 fn demonstrateSignature(io: std.Io, allocator: std.mem.Allocator) !void {
     // Generate key pair
     print("1. Generating SM2 key pair...\n", .{});
-    const key_pair = sm2.kp.generateKeyPair(io);
+    const key_pair = try sm2.kp.generateKeyPair(io);
 
     // Display public key in different formats
     const compressed = key_pair.getPublicKeyCompressed();
@@ -106,8 +112,8 @@ fn demonstrateKeyExchange(io: std.Io, allocator: std.mem.Allocator) !void {
     printHex(&bob_private);
 
     // Initialize key exchange contexts
-    var alice_ctx = sm2.key_exchange.KeyExchangeContext.init(io, .initiator, alice_private, alice_public, alice_id);
-    var bob_ctx = sm2.key_exchange.KeyExchangeContext.init(io, .responder, bob_private, bob_public, bob_id);
+    var alice_ctx = try sm2.key_exchange.KeyExchangeContext.init(io, .initiator, alice_private, alice_public, alice_id);
+    var bob_ctx = try sm2.key_exchange.KeyExchangeContext.init(io, .responder, bob_private, bob_public, bob_id);
 
     print("2. Exchanging ephemeral keys...\n", .{});
 
@@ -219,7 +225,7 @@ fn demonstrateEncryption(io: std.Io, allocator: std.mem.Allocator) !void {
         defer deserialized.deinit(allocator);
 
         const decrypted = try sm2.encryption.decrypt(allocator, deserialized, private_key);
-        defer allocator.free(decrypted);
+        defer freeSensitive(allocator, decrypted);
 
         print("   Decrypted message: {s}\n", .{decrypted});
         print("   Decryption success: {}\n", .{std.mem.eql(u8, message, decrypted)});
@@ -235,7 +241,7 @@ fn demonstrateUtils(io: std.Io, allocator: std.mem.Allocator) !void {
 
     for (key_lengths) |len| {
         const derived_key = try sm2.utils.kdf(allocator, input_data, len);
-        defer allocator.free(derived_key);
+        defer freeSensitive(allocator, derived_key);
 
         print("   KDF({} bytes): ", .{len});
         printHex(derived_key);
@@ -328,7 +334,7 @@ fn demonstrateSM9(io: std.Io, allocator: std.mem.Allocator) !void {
     const ciphertext = try std_sm9.encrypt(allocator, message, bob_id, encrypt_master.public_key, nonce);
     defer allocator.free(ciphertext.C2);
     const decrypted = try std_sm9.decrypt(allocator, ciphertext, bob_id, bob_encrypt_key);
-    defer allocator.free(decrypted);
+    defer freeSensitive(allocator, decrypted);
     print("SM9 encryption/decryption: {s}\n", .{decrypted});
 
     const r_a: bn.Fp = 0x1111111111111111;
@@ -338,8 +344,8 @@ fn demonstrateSM9(io: std.Io, allocator: std.mem.Allocator) !void {
     const ra = try std_sm9.keyExchangeBegin(allocator, encrypt_master.public_key, bob_id, r_a);
     const rb = try std_sm9.keyExchangeBegin(allocator, encrypt_master.public_key, alice_id, r_b);
     const ka = try std_sm9.keyExchangeShared(allocator, encrypt_master.public_key, sk_a, alice_id, bob_id, r_a, ra, rb, .initiator, 32);
-    defer allocator.free(ka);
+    defer freeSensitive(allocator, ka);
     const kb = try std_sm9.keyExchangeShared(allocator, encrypt_master.public_key, sk_b, bob_id, alice_id, r_b, rb, ra, .responder, 32);
-    defer allocator.free(kb);
+    defer freeSensitive(allocator, kb);
     print("SM9 key agreement matched: {}\n", .{std.mem.eql(u8, ka, kb)});
 }

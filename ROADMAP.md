@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current Version:** 0.0.0-alpha | **Zig:** 0.17.x | **Tests:** 190 passing
+> **Current Version:** 0.0.0-alpha | **Zig:** 0.17.x | **Tests:** 267 passing
 
 ---
 
@@ -18,7 +18,7 @@
 | **SM9** | ✅ Complete | IBE encryption, signature, key agreement, pairing |
 | **ZUC** | ✅ Complete | Stream cipher, EEA3, EIA3, ZUC-256 keystream/MAC |
 | **Field Arithmetic** | ✅ Complete | Montgomery form, constant-time Field type |
-| **WASM Support** | ✅ Complete | WASI + freestanding targets |
+| **WASM Support** | ⚠️ Partial | WASI + freestanding targets declared; the `wasm32-freestanding` build currently fails (`src/wasm.zig` still calls the pre-`io` SM2 API, `bench` pulls in `std.Io.Threaded`) — see Phase 2.4 |
 | **Test Suite** | ✅ All passing | Comprehensive coverage across all algorithms |
 | **CSPRNG** | ✅ Complete | System CSPRNG + WASM Web Crypto API fallback |
 | **Benchmarking** | ✅ Complete | Benchmark + performance analysis tools |
@@ -31,15 +31,15 @@
 
 | Category | Severity | Issue |
 |----------|----------|-------|
-| **Security** | 🟡 High | Secure memory zeroing covers the core SM2/SM9 key paths; remaining allocator paths still need an audit |
-| **Security** | 🟡 High | Authentication comparisons use constant-time helpers, but no automated constant-time analysis is in CI |
+| **Security** | 🟡 High | Secure memory zeroing covers the core SM2/SM9 key paths and the allocator-backed buffer audit is done (see `docs/security.md`); long-lived key storage outside those paths still relies on caller `zeroize` |
+| **Security** | 🟡 High | Authentication comparisons use constant-time helpers and `scripts/ct_lint.sh` guards them in CI; ct-verif itself is not run (needs an F* toolchain) |
 | **Correctness** | 🟡 High | The `sm9.standard` core matches external gmalg vectors; broader GmSSL CLI interop and more boundary vectors remain |
 | **Versioning** | 🟡 High | Version is `0.0.0` — no semantic versioning or CHANGELOG |
-| **API** | 🟡 High | Inconsistent error handling and allocator patterns across modules |
+| **API** | 🟢 Medium | Error taxonomy unified under `GmError` with explicit per-module error sets and documented errors; allocator patterns still differ (owned buffers vs. caller buffers) |
 | **Testing** | 🟡 High | No fuzz testing, no property-based testing, no coverage reporting |
 | **Performance** | 🟢 Medium | No SIMD optimizations, no assembly backends |
 | **Compliance** | 🟡 High | No third-party audit, no formal verification |
-| **Documentation** | 🟡 High | Missing doc comments, no API reference, no security guide |
+| **Documentation** | 🟡 High | Doc comments now cover the public API of SM2/SM3/SM4/SM9/ZUC including errors; no generated API reference |
 | **CI/CD** | 🟢 Medium | No coverage, no fuzzing, no performance regression detection |
 | **Interoperability** | 🟢 Medium | No C FFI, no language bindings, no PKI support |
 
@@ -56,7 +56,12 @@
   - [x] Private keys (SM2 `KeyPair`, SM9 user keys, SM4/ZUC key schedules, ZUC-AEAD key/IV)
   - [x] Shared secrets (SM2 key exchange)
   - [x] Intermediate computation buffers (SM2 sign/encrypt/decrypt/key exchange, SM9 key extraction)
-- [ ] Audit remaining `defer allocator.free()` paths for sensitive data leaks
+- [x] Audit remaining `defer allocator.free()` paths for sensitive data leaks
+  - [x] SM2 KDF/encrypt/decrypt (`t`, plaintext, `errdefer` paths), key exchange (`derived_key`, `shared_key`)
+  - [x] SM9 `freeZeroed` paths (KDF input, key stream, `C2`, key-agreement `z`) and `sm9.hash.kdf`
+  - [x] SM3 HMAC pads/digests, ZUC AEAD/EEA3 states, benchmark/demo plaintext buffers
+  - [x] Audited as non-secret (plain free, documented): SM2 ciphertext `C2`, DER signature buffers
+  - [x] Written up in [docs/security.md](docs/security.md) ("Allocator-backed buffer audit")
 - [x] Add `test "Secure memory zeroing"` — verify memory is zeroed after use
 
 #### 1.3 Constant-Time Verification
@@ -64,20 +69,22 @@
   - [x] Signature verification (`src/sm2/signature.zig`)
   - [x] MAC verification (`src/sm4` GCM mode)
   - [x] SM9 pairing output, signature hash, and encryption C3 comparisons
-- [ ] Audit non-authentication comparisons and document which branches are allowed to depend on public data
-- [ ] Add `ctverif` or similar constant-time analysis to CI
+- [x] Audit non-authentication comparisons and document which branches are allowed to depend on public data ([docs/security.md](docs/security.md), "Branches that may still depend on secrets")
+- [x] Add `ctverif` or similar constant-time analysis to CI — `scripts/ct_lint.sh` runs in CI as a deterministic source-level substitute for ct-verif (ct-verif itself needs an F* toolchain)
 - [x] Document which operations are guaranteed constant-time ([docs/security.md](docs/security.md))
-- [ ] Add `test "Constant-time properties"` — timing-based test for known patterns
+- [x] Add `test "Constant-time properties"` — timing-based test for known patterns (`src/test/secure_test.zig`: mismatch at byte 0 vs. byte 31, `isAllZero` first vs. last byte)
 
 #### 1.4 Error Handling Unification
 - [x] Define top-level `GmError` error set in `src/root.zig`
-- [ ] Standardize error naming across all modules:
+- [x] Standardize error naming across all modules:
   - `InvalidEncoding`, `InvalidKey`, `VerificationFailed`, etc.
   - [x] SM9 (`sm9.standard.Error`, `sm9.hash.HashError`, `sm9.pairing.PairingError`)
-  - [x] SM2 (`signature`, `encryption`, `utils`) — error sets are subsets of `GmError`
-- [ ] Ensure all public functions return proper error unions
-- [ ] Add error documentation to all public APIs
+  - [x] SM2 (`signature.SignError`/`VerifyError`, `encryption.Error`, `key_exchange.Error`, `kp.Error`, `utils.KdfError`) — error sets are subsets of `GmError`
+  - [x] SM3 / SM4 / ZUC / `secure` / `random` are infallible by design; documented as "Errors: none"
+- [x] Ensure all public functions return proper error unions (`KeyPair.generate`, `KeyExchangeContext.init` and `SM2.random` no longer `catch unreachable`; `assert`-based preconditions of SM4/ZUC are documented)
+- [x] Add error documentation to all public APIs
   - [x] SM9 (`src/sm9/standard.zig`)
+  - [x] SM2, SM3, SM4, ZUC, `common.Field`, `sm9.zig`, `sm9/hash.zig`
 
 ---
 
@@ -323,9 +330,9 @@ for them.
 ## 🏗️ Technical Debt Backlog
 
 ### Short-term (Fix in Phase 2)
-- [ ] `src/root.zig` — no unified error set, no version info
+- [x] `src/root.zig` — unified error set `GmError` with comptime subset checks; version info is still SM9-only
 - [x] `src/sm9.zig` — version info only in SM9, not in other modules
-- [ ] `src/sm4.zig` — verify all modes have proper deinit patterns
+- [x] `src/sm4.zig` — verify all modes have proper deinit patterns
 - [ ] `src/common.zig` — Field type lacks secure zeroing methods
 - [ ] No `CHANGELOG.md`, no `SECURITY.md`, no `docs/` content
 
@@ -354,7 +361,7 @@ for them.
 | **Code coverage** | Unknown | Unknown | 80%+ | 85%+ | 85%+ | 90%+ |
 | **CSPRNG** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Secure memory** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Doc comments** | ~10% | ~10% | 60%+ | 80%+ | 80%+ | 95%+ |
+| **Doc comments** | ~65% | ~65% | 60%+ | 80%+ | 80%+ | 95%+ |
 | **CI platforms** | 1 | 1 | 3+ | 3+ | 3+ | 4+ |
 | **SM modes** | 5 | 5 | 5 | 8+ | 8+ | 8+ |
 | **Version** | 0.0.0 | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 1.0.0 |
@@ -388,4 +395,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (to be created in Phase 2).
 
 ---
 
-*Last updated: 2026-11-13*
+*Last updated: 2026-12-18*

@@ -5,13 +5,21 @@ const math = std.math;
 const fmt = std.fmt;
 
 const builtin = @import("builtin");
+const secure = @import("secure.zig");
 
 /// SM3哈希算法实现 - 严格按照GM/T 0004-2012标准
+///
+/// Public API errors: none. Every function here is infallible; misuse of the
+/// streaming state (calling `final` twice) is a programming error rather than
+/// a recoverable condition.
 pub const SM3 = struct {
     const Self = @This();
 
+    /// Input block size in bytes.
     pub const block_length = 64;
+    /// Digest size in bytes.
     pub const digest_length = 32;
+    /// Reserved for compatibility with `std.crypto.hash` style options; empty.
     pub const Options = struct {};
 
     s: [8]u32,
@@ -19,6 +27,9 @@ pub const SM3 = struct {
     buf_len: u8,
     total_len: u64,
 
+    /// Create a new streaming hash state.
+    ///
+    /// Errors: none.
     pub fn init(options: Options) Self {
         _ = options;
         return Self{
@@ -32,12 +43,18 @@ pub const SM3 = struct {
         };
     }
 
+    /// One-shot hash of `b` into `out`.
+    ///
+    /// Errors: none.
     pub fn hash(b: []const u8, out: *[digest_length]u8, options: Options) void {
         var d = SM3.init(options);
         d.update(b);
         d.final(out);
     }
 
+    /// Absorb more input into the state.
+    ///
+    /// Errors: none.
     pub fn update(d: *Self, b: []const u8) void {
         d.total_len +%= b.len;
         var off: usize = 0;
@@ -64,6 +81,10 @@ pub const SM3 = struct {
         }
     }
 
+    /// Pad, compress, and write the 32-byte digest into `out`.
+    ///
+    /// Errors: none. The state is spent afterwards; create a new one with
+    /// `init` to hash another message.
     pub fn final(d: *Self, out: *[digest_length]u8) void {
         const total_bits = d.total_len * 8;
 
@@ -90,6 +111,9 @@ pub const SM3 = struct {
         }
     }
 
+    /// Pad, compress, and return the 32-byte digest.
+    ///
+    /// Errors: none.
     pub fn finalResult(d: *Self) [digest_length]u8 {
         var result: [digest_length]u8 = undefined;
         d.final(&result);
@@ -181,14 +205,25 @@ pub const SM3 = struct {
     }
 };
 
+/// One-shot SM3 hash of `b`, returning the 32-byte digest.
+///
+/// Errors: none.
 pub fn hash(b: []const u8) [32]u8 {
     var out: [32]u8 = undefined;
     SM3.hash(b, &out, .{});
     return out;
 }
 
+/// HMAC-SM3 (RFC 2104 construction built on SM3).
+///
+/// `key` may be any length; keys longer than the 64-byte SM3 block size are
+/// hashed down first. The key-derived pads and the inner digest are cleared
+/// before returning.
+///
+/// Errors: none.
 pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
     var k: [SM3.block_length]u8 = undefined;
+    defer secure.zero(&k);
     if (key.len > SM3.block_length) {
         SM3.hash(key, k[0..SM3.digest_length], .{});
         @memset(k[SM3.digest_length..], 0);
@@ -198,7 +233,9 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
     }
 
     var o_key_pad: [SM3.block_length]u8 = undefined;
+    defer secure.zero(&o_key_pad);
     var i_key_pad: [SM3.block_length]u8 = undefined;
+    defer secure.zero(&i_key_pad);
     for (k, 0..) |b, i| {
         o_key_pad[i] = b ^ 0x5c;
         i_key_pad[i] = b ^ 0x36;
@@ -206,13 +243,16 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
 
     // inner = SM3(i_key_pad || message)
     var inner = SM3.init(.{});
+    defer secure.zeroValue(SM3, &inner);
     inner.update(i_key_pad[0..]);
     inner.update(message);
     var inner_hash: [SM3.digest_length]u8 = undefined;
+    defer secure.zero(&inner_hash);
     inner.final(&inner_hash);
 
     // outer = SM3(o_key_pad || inner_hash)
     var outer = SM3.init(.{});
+    defer secure.zeroValue(SM3, &outer);
     outer.update(o_key_pad[0..]);
     outer.update(inner_hash[0..]);
     var out: [SM3.digest_length]u8 = undefined;

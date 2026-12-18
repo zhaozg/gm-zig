@@ -9,22 +9,41 @@ const secure = @import("../secure.zig");
 
 const Buffer = std.ArrayList(u8);
 
+/// Errors returned by `kdf`.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`.
+pub const KdfError = error{
+    /// `klen` was zero; GM/T 0003.4-2012 requires a positive output length.
+    InvalidLength,
+    /// Allocation of the output buffer failed.
+    OutOfMemory,
+};
+
 /// Key Derivation Function (KDF) based on SM3
 /// Implements the KDF function as specified in GM/T 0003.4-2012
-pub fn kdf(allocator: std.mem.Allocator, z: []const u8, klen: usize) ![]u8 {
+///
+/// Errors: `InvalidLength` (`klen == 0`), `OutOfMemory`.
+///
+/// The returned buffer is key material and is owned by the caller; clear it
+/// with `secure.zero` before freeing it.
+pub fn kdf(allocator: std.mem.Allocator, z: []const u8, klen: usize) KdfError![]u8 {
     if (klen == 0) return error.InvalidLength;
 
     const v = SM3.digest_length; // 32 bytes for SM3
     const ct_max = (klen + v - 1) / v; // ceil(klen / v)
 
     var output = try allocator.alloc(u8, klen);
-    errdefer allocator.free(output);
+    errdefer {
+        secure.zero(output);
+        allocator.free(output);
+    }
 
     var offset: usize = 0;
     var ct: u32 = 1;
 
     while (ct <= ct_max) : (ct += 1) {
         var hasher = SM3.init(.{});
+        defer secure.zeroValue(SM3, &hasher);
         hasher.update(z);
 
         // Add counter as big-endian 32-bit integer
@@ -33,6 +52,7 @@ pub fn kdf(allocator: std.mem.Allocator, z: []const u8, klen: usize) ![]u8 {
         hasher.update(&counter_bytes);
 
         var hash_result: [SM3.digest_length]u8 = undefined;
+        defer secure.zero(&hash_result);
         hasher.final(&hash_result);
 
         const bytes_to_copy = @min(v, klen - offset);
@@ -45,6 +65,8 @@ pub fn kdf(allocator: std.mem.Allocator, z: []const u8, klen: usize) ![]u8 {
 
 /// Compute user identity hash Z_A = SM3(ENTL_A || ID_A || a || b || x_G || y_G || x_A || y_A)
 /// as specified in GM/T 0003.2-2012
+///
+/// Errors: none.
 pub fn computeUserHash(
     user_id: []const u8,
     public_key_x: [32]u8,
@@ -111,7 +133,9 @@ pub const SignatureEncoding = enum {
 /// Encode SM2 signature in DER format
 /// Input: r and s as 32-byte arrays
 /// Output: DER-encoded signature
-pub fn encodeSignatureDER(allocator: std.mem.Allocator, r: [32]u8, s: [32]u8) ![]u8 {
+///
+/// Errors: `OutOfMemory`.
+pub fn encodeSignatureDER(allocator: std.mem.Allocator, r: [32]u8, s: [32]u8) std.mem.Allocator.Error![]u8 {
     // Simple DER encoding: SEQUENCE { r INTEGER, s INTEGER }
     var buffer: Buffer = .empty;
     defer buffer.deinit(allocator);
@@ -169,7 +193,10 @@ pub fn encodeSignatureDER(allocator: std.mem.Allocator, r: [32]u8, s: [32]u8) ![
 /// Decode DER-encoded SM2 signature
 /// Input: DER-encoded signature
 /// Output: r and s as 32-byte arrays
-pub fn decodeSignatureDER(der_sig: []const u8) !struct { r: [32]u8, s: [32]u8 } {
+///
+/// Errors: `InvalidSignature` (bad tag, bad length, trailing bytes, or a
+/// component longer than 32 bytes).
+pub fn decodeSignatureDER(der_sig: []const u8) error{InvalidSignature}!struct { r: [32]u8, s: [32]u8 } {
     if (der_sig.len < 6) return error.InvalidSignature;
 
     var posx: usize = 0;
@@ -229,6 +256,8 @@ pub fn decodeSignatureDER(der_sig: []const u8) !struct { r: [32]u8, s: [32]u8 } 
 }
 
 /// Constant-time comparison of byte arrays
+///
+/// Errors: none. Re-export of `secure.constantTimeEqual`.
 pub fn constantTimeEqual(a: []const u8, b: []const u8) bool {
     return secure.constantTimeEqual(a, b);
 }

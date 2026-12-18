@@ -5,10 +5,18 @@ const mem = std.mem;
 const SM3 = @import("../sm3.zig").SM3;
 const secure = @import("../secure.zig");
 
+/// Errors returned by the SM9 hash and KDF helpers.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`;
+/// this set is a subset of it.
 pub const HashError = error{
+    /// The SM9 group order `N` argument was all zeros.
     InvalidInput,
+    /// `kdf` was asked for zero bytes of output.
     InvalidLength,
+    /// `h1Hash` received an empty identity.
     InvalidIdentity,
+    /// The KDF produced an all-zero key stream, which the standard forbids.
     KDFComputationFailed,
 };
 
@@ -59,7 +67,9 @@ fn hash40(prefix: u8, part1: []const u8, part2: []const u8) [40]u8 {
 }
 
 /// H1: SM3(0x01 || ID || hid || ct), reduced to [1, N-1].
-pub fn h1Hash(data: []const u8, hid: u8, order: [32]u8, allocator: std.mem.Allocator) ![32]u8 {
+///
+/// Errors: `InvalidIdentity` (empty `data`), `InvalidInput` (`order` is zero).
+pub fn h1Hash(data: []const u8, hid: u8, order: [32]u8, allocator: std.mem.Allocator) HashError![32]u8 {
     _ = allocator;
     if (data.len == 0) return HashError.InvalidIdentity;
     if (isZero32(order)) return HashError.InvalidInput;
@@ -67,14 +77,22 @@ pub fn h1Hash(data: []const u8, hid: u8, order: [32]u8, allocator: std.mem.Alloc
 }
 
 /// H2: SM3(0x02 || Z || ct), reduced to [1, N-1].
-pub fn h2Hash(message: []const u8, additional_data: []const u8, order: [32]u8, allocator: std.mem.Allocator) ![32]u8 {
+///
+/// Errors: `InvalidInput` (`order` is zero).
+pub fn h2Hash(message: []const u8, additional_data: []const u8, order: [32]u8, allocator: std.mem.Allocator) HashError![32]u8 {
     _ = allocator;
     if (isZero32(order)) return HashError.InvalidInput;
     return hashToScalar(hash40(0x02, message, additional_data), order);
 }
 
 /// KDF: SM3(Z || ct) blocks.
-pub fn kdf(input: []const u8, output_len: usize, allocator: std.mem.Allocator) ![]u8 {
+///
+/// Errors: `InvalidLength` (`output_len == 0`), `InvalidInput` (empty input),
+/// `KDFComputationFailed` (all-zero output), `OutOfMemory`.
+///
+/// The returned buffer is key material and is owned by the caller; clear it
+/// with `secure.zero` before freeing it.
+pub fn kdf(input: []const u8, output_len: usize, allocator: std.mem.Allocator) (HashError || std.mem.Allocator.Error)![]u8 {
     if (output_len == 0) return HashError.InvalidLength;
     if (input.len == 0) return HashError.InvalidInput;
 
@@ -93,13 +111,15 @@ pub fn kdf(input: []const u8, output_len: usize, allocator: std.mem.Allocator) !
         var ctr: [4]u8 = undefined;
         mem.writeInt(u32, &ctr, counter, .big);
         hasher.update(&ctr);
-        const block = hasher.finalResult();
+        var block = hasher.finalResult();
+        defer secure.zero(&block);
         const n = @min(32, output_len - offset);
         @memcpy(output[offset .. offset + n], block[0..n]);
         offset += n;
     }
 
-    if (mem.allEqual(u8, output, 0)) {
+    // Constant-time: the KDF output is key material.
+    if (secure.isAllZero(output)) {
         secure.zero(output);
         allocator.free(output);
         return HashError.KDFComputationFailed;

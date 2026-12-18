@@ -38,6 +38,18 @@ pub fn constantTimeEqual(a: []const u8, b: []const u8) bool {
     return diff == 0;
 }
 
+/// Test whether every byte is zero without branching on the contents.
+///
+/// Unlike `std.mem.allEqual` this never stops early, so the running time does
+/// not reveal where the first non-zero byte is. Use it for the KDF all-zero
+/// checks (GM/T 0003.4 / GM/T 0044) where the input is secret-derived key
+/// stream.
+pub fn isAllZero(bytes: []const u8) bool {
+    var acc: u8 = 0;
+    for (bytes) |b| acc |= b;
+    return acc == 0;
+}
+
 test "zero clears a byte buffer" {
     var data = @as([32]u8, @splat(0xaa));
     zero(&data);
@@ -63,4 +75,16 @@ test "constantTimeEqual compares equal and unequal inputs" {
     b[31] ^= 1;
     try std.testing.expect(!constantTimeEqual(&a, &b));
     try std.testing.expect(!constantTimeEqual(a[0..31], &b));
+}
+
+test "isAllZero scans every byte" {
+    const zeros = @as([16]u8, @splat(0));
+    try std.testing.expect(isAllZero(&zeros));
+    try std.testing.expect(isAllZero(zeros[0..0]));
+    var one = zeros;
+    one[0] = 1;
+    try std.testing.expect(!isAllZero(&one));
+    one = zeros;
+    one[15] = 0x80;
+    try std.testing.expect(!isAllZero(&one));
 }

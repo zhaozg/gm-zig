@@ -5,6 +5,23 @@ const SM2 = @import("group.zig").SM2;
 const SM3 = @import("../sm3.zig").SM3;
 const utils = @import("utils.zig");
 const secure = @import("../secure.zig");
+const IdentityElementError = std.crypto.errors.IdentityElementError;
+
+/// Errors returned by the SM2 key-pair helpers.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`;
+/// this set is a subset of it.
+pub const Error = error{
+    /// A scalar multiplied by `G` (or a supplied point) was the identity
+    /// element.
+    IdentityElement,
+    /// A supplied point is not on the SM2 curve or has an invalid SEC1 tag.
+    InvalidEncoding,
+    /// No square root exists for the recovered `y` coordinate.
+    NotSquare,
+    /// A coordinate or scalar is not in canonical form (>= p or >= n).
+    NonCanonical,
+};
 
 /// SM2 Key Pair
 pub const KeyPair = struct {
@@ -12,9 +29,12 @@ pub const KeyPair = struct {
     public_key: SM2,
 
     /// Generate a new SM2 key pair
-    pub fn generate(io: std.Io) KeyPair {
+    ///
+    /// Errors: `IdentityElement` if the fresh scalar multiplied by `G` gave
+    /// the identity element (probability about 2^-256).
+    pub fn generate(io: std.Io) IdentityElementError!KeyPair {
         const private_key = SM2.scalar.random(io, .big);
-        const public_key = SM2.basePoint.mul(private_key, .big) catch unreachable;
+        const public_key = try SM2.basePoint.mul(private_key, .big);
 
         return KeyPair{
             .private_key = private_key,
@@ -23,7 +43,9 @@ pub const KeyPair = struct {
     }
 
     /// Create key pair from existing private key
-    pub fn fromPrivateKey(private_key: [32]u8) !KeyPair {
+    ///
+    /// Errors: `IdentityElement` (private key is 0 or a multiple of n).
+    pub fn fromPrivateKey(private_key: [32]u8) IdentityElementError!KeyPair {
         const public_key = try SM2.basePoint.mul(private_key, .big);
 
         return KeyPair{
@@ -33,16 +55,22 @@ pub const KeyPair = struct {
     }
 
     /// Get public key as uncompressed SEC1 format (65 bytes)
+    ///
+    /// Errors: none.
     pub fn getPublicKeyUncompressed(self: KeyPair) [65]u8 {
         return self.public_key.toUncompressedSec1();
     }
 
     /// Get public key as compressed SEC1 format (33 bytes)
+    ///
+    /// Errors: none.
     pub fn getPublicKeyCompressed(self: KeyPair) [33]u8 {
         return self.public_key.toCompressedSec1();
     }
 
     /// Get public key coordinates
+    ///
+    /// Errors: none.
     pub fn getPublicKeyCoordinates(self: KeyPair) struct { x: [32]u8, y: [32]u8 } {
         const affine = self.public_key.affineCoordinates();
         return .{
@@ -55,17 +83,24 @@ pub const KeyPair = struct {
     ///
     /// The public key is not secret and is left untouched. Call this before
     /// discarding a key pair that was used to handle real private keys.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *KeyPair) void {
         secure.zeroValue([32]u8, &self.private_key);
     }
 
     /// Alias for `zeroize`, for callers that use `deinit` consistently.
+    ///
+    /// Errors: none.
     pub fn deinit(self: *KeyPair) void {
         self.zeroize();
     }
 };
 
 /// Create public key from coordinates
+///
+/// Errors: `NonCanonical` (coordinate >= p), `InvalidEncoding` (point not on
+/// the curve).
 pub fn publicKeyFromCoordinates(x: [32]u8, y: [32]u8) !SM2 {
     const fe_x = try SM2.Fe.fromBytes(x, .big);
     const fe_y = try SM2.Fe.fromBytes(y, .big);
@@ -73,16 +108,22 @@ pub fn publicKeyFromCoordinates(x: [32]u8, y: [32]u8) !SM2 {
 }
 
 /// Create public key from SEC1 encoding
+///
+/// Errors: `InvalidEncoding`, `NotSquare`, `NonCanonical` (malformed SEC1).
 pub fn publicKeyFromSec1(sec1_bytes: []const u8) !SM2 {
     return try SM2.fromSec1(sec1_bytes);
 }
 
 /// Create public key from private key
-pub fn publicKeyFromPrivateKey(private_key: [32]u8) !SM2 {
+///
+/// Errors: `IdentityElement` (private key is 0 or a multiple of n).
+pub fn publicKeyFromPrivateKey(private_key: [32]u8) IdentityElementError!SM2 {
     return try SM2.basePoint.mul(private_key, .big);
 }
 
 /// Generate SM2 key pair
-pub fn generateKeyPair(io: std.Io) KeyPair {
+///
+/// Errors: `IdentityElement` (see `KeyPair.generate`).
+pub fn generateKeyPair(io: std.Io) IdentityElementError!KeyPair {
     return KeyPair.generate(io);
 }

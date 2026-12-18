@@ -72,6 +72,7 @@ test {
 
 /// Comptime check: every name in `Sub` also appears in [`GmError`].
 fn assertSubsetOfGmError(comptime Sub: type, comptime label: []const u8) void {
+    @setEvalBranchQuota(100000);
     const supers = errorNames(GmError);
     for (errorNames(Sub)) |sub| {
         var found = false;
@@ -100,6 +101,14 @@ test "module error sets are subsets of GmError" {
         assertSubsetOfGmError(sm9.standard.Error, "sm9.standard.Error");
         assertSubsetOfGmError(sm9.hash.HashError, "sm9.hash.HashError");
         assertSubsetOfGmError(sm9.pairing.PairingError, "sm9.pairing.PairingError");
+        // SM2 modules declare their error sets explicitly so the names are
+        // part of the public API and documented on each function.
+        assertSubsetOfGmError(sm2.signature.SignError, "sm2.signature.SignError");
+        assertSubsetOfGmError(sm2.signature.VerifyError, "sm2.signature.VerifyError");
+        assertSubsetOfGmError(sm2.encryption.Error, "sm2.encryption.Error");
+        assertSubsetOfGmError(sm2.key_exchange.Error, "sm2.key_exchange.Error");
+        assertSubsetOfGmError(sm2.kp.Error, "sm2.kp.Error");
+        assertSubsetOfGmError(sm2.utils.KdfError, "sm2.utils.KdfError");
     }
 }
 
@@ -112,6 +121,19 @@ test "SM2 inferred error sets are subsets of GmError" {
         assertFnErrorsSubsetOfGmError(sm2.utils.kdf, "sm2.utils.kdf");
         assertFnErrorsSubsetOfGmError(sm2.utils.decodeSignatureDER, "sm2.utils.decodeSignatureDER");
         assertFnErrorsSubsetOfGmError(sm2.utils.encodeSignatureDER, "sm2.utils.encodeSignatureDER");
+    }
+}
+
+test "remaining public error sets are subsets of GmError" {
+    comptime {
+        assertFnErrorsSubsetOfGmError(sm2.key_exchange.keyExchangeInitiator, "sm2.key_exchange.keyExchangeInitiator");
+        assertFnErrorsSubsetOfGmError(sm2.key_exchange.keyExchangeResponder, "sm2.key_exchange.keyExchangeResponder");
+        assertFnErrorsSubsetOfGmError(sm2.key_exchange.ephemeralKeyFromSec1, "sm2.key_exchange.ephemeralKeyFromSec1");
+        assertFnErrorsSubsetOfGmError(sm2.KeyPair.fromPrivateKey, "sm2.KeyPair.fromPrivateKey");
+        assertFnErrorsSubsetOfGmError(sm2.kp.publicKeyFromSec1, "sm2.kp.publicKeyFromSec1");
+        assertFnErrorsSubsetOfGmError(sm2.SM2.fromSec1, "sm2.SM2.fromSec1");
+        assertFnErrorsSubsetOfGmError(sm2.SM2.rejectIdentity, "sm2.SM2.rejectIdentity");
+        assertFnErrorsSubsetOfGmError(sm2.SM2.mul, "sm2.SM2.mul");
     }
 }
 test "GmError names are unique and capitalized" {

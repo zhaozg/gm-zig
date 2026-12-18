@@ -6,7 +6,7 @@ const kp = @import("../sm2/keypair.zig");
 const KeyPair = kp.KeyPair;
 
 test "SM2 signature creation and verification" {
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     const message = "hello world";
     const options = signature.SignatureOptions{ .hash_type = .sm3 };
 
@@ -24,7 +24,7 @@ test "SM2 signature creation and verification" {
 }
 
 test "SM2 signature with precomputed hash" {
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     const message_hash = @as([32]u8, @splat(0x01));
     const options = signature.SignatureOptions{ .hash_type = .precomputed };
 
@@ -40,7 +40,7 @@ test "SM2 signature serialization" {
     const io = testing.io;
     const allocator = testing.allocator;
 
-    const key_pair = kp.generateKeyPair(io);
+    const key_pair = try kp.generateKeyPair(io);
     const message = "test message";
     const options = signature.SignatureOptions{};
 
@@ -63,7 +63,7 @@ test "SM2 signature serialization" {
 }
 
 test "SM2 public key from coordinates" {
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     const coords = key_pair.getPublicKeyCoordinates();
 
     const reconstructed_key = try kp.publicKeyFromCoordinates(coords.x, coords.y);
@@ -72,7 +72,7 @@ test "SM2 public key from coordinates" {
 }
 
 test "SM2 public key from SEC1" {
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
 
     // Test uncompressed format
     const uncompressed = key_pair.getPublicKeyUncompressed();
@@ -90,7 +90,7 @@ test "SM2 signature comprehensive tests" {
     const allocator = testing.allocator;
 
     // Test 1: Basic key generation
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     try key_pair.public_key.rejectIdentity();
 
     // Test 2: Key pair from private key
@@ -159,7 +159,7 @@ test "SM2 signature comprehensive tests" {
 }
 
 test "SM2 signature error handling" {
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     const message = "test message";
     const options = signature.SignatureOptions{};
 
@@ -178,8 +178,8 @@ test "SM2 signature error handling" {
 
 test "SM2 signature compatibility" {
     // Test signature compatibility across different key pairs
-    const key_pair1 = kp.generateKeyPair(testing.io);
-    const key_pair2 = kp.generateKeyPair(testing.io);
+    const key_pair1 = try kp.generateKeyPair(testing.io);
+    const key_pair2 = try kp.generateKeyPair(testing.io);
 
     const message = "cross compatibility test";
     const options = signature.SignatureOptions{};
@@ -199,7 +199,7 @@ test "SM2 signature compatibility" {
 test "SM2 signature deterministic properties" {
     const io = testing.io;
     // Test that signatures are non-deterministic (due to random k)
-    const key_pair = kp.generateKeyPair(io);
+    const key_pair = try kp.generateKeyPair(io);
     const message = "deterministic test";
     const options = signature.SignatureOptions{};
 
@@ -220,7 +220,7 @@ test "SM2 signature deterministic properties" {
 test "SM2 signature large message handling" {
     const allocator = testing.allocator;
 
-    const key_pair = kp.generateKeyPair(testing.io);
+    const key_pair = try kp.generateKeyPair(testing.io);
     const options = signature.SignatureOptions{};
 
     // Test with large message (1MB)
@@ -270,7 +270,7 @@ test "SM2 signature with algorithm source sample data" {
 // 测试不同用户ID的签名
 test "SM2 signature with various user IDs" {
     const io = testing.io;
-    const key_pair = kp.generateKeyPair(io);
+    const key_pair = try kp.generateKeyPair(io);
     const message = "test message with user ID";
 
     // 测试默认用户ID
@@ -296,7 +296,7 @@ test "SM2 signature with various user IDs" {
 // 测试空消息签名
 test "SM2 signature with empty message" {
     const io = testing.io;
-    const key_pair = kp.generateKeyPair(io);
+    const key_pair = try kp.generateKeyPair(io);
     const message = "";
     const options = signature.SignatureOptions{};
 
@@ -308,7 +308,7 @@ test "SM2 signature with empty message" {
 // 测试二进制数据签名
 test "SM2 signature with binary data" {
     const io = testing.io;
-    const key_pair = kp.generateKeyPair(io);
+    const key_pair = try kp.generateKeyPair(io);
     const options = signature.SignatureOptions{};
 
     // 二进制数据
