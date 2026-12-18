@@ -166,13 +166,33 @@
 - [x] Add key derivation (KDF with SM3)
 - [x] Add identity-based key agreement (already implemented, verify completeness)
 - [ ] Add SM9 certificate format support
-- [ ] Optimize pairing computation (final exponentiation)
+- [x] Optimize pairing computation (Montgomery, Frobenius, Jacobian, comb table)
+- [ ] Optimize Miller loop with projective coordinates and sparse line functions
 
 #### 3.5 ZUC Enhancements
 - [x] Add ZUC-256 keystream and 32/64/128-bit MAC
 - [x] Add GmSSL-aligned ZUC-256 draft vectors
 - [x] Add stream cipher mode documentation
 - [x] Add EEA3/EIA3 integration tests
+
+---
+
+### Performance Gap Analysis (2026-12-18, Zig 0.17.1 ReleaseFast)
+
+Current measurements and GmSSL 3.3.0-dev comparisons are recorded in
+[docs/performance.md](docs/performance.md). The remaining opportunities, in
+priority order:
+
+| Priority | Area | Current gap | Code location | Main cost | Candidate optimization | Expected effect |
+|---|---|---|---|---|---|---|
+| P0 | SM4 GCM | GCM 64 KB ~4.94 ms vs ECB ~0.51 ms | `src/sm4.zig` `gfMul` / `ghash` | Bitwise GF(2^128) multiply: 128 bit iterations per block | 4-bit Shoup GHASH table or 8-bit table; no CLMUL required | Multi-fold GCM improvement |
+| P1 | ZUC keystream | crypt ~1.4–1.6x slower than GmSSL | `src/zuc.zig` `generateKeyword` / `generateKeystream` | Struct reloads/stores and LFSR shifts per keyword | Keep LFSR/R1/R2 in locals for the whole keystream loop | ~10–25% |
+| P1 | SM9 key extraction | ~3.0x slower than GmSSL (pairing ~1.35x) | `src/sm9/standard.zig` `invN` / `mulN` | 256-bit binary EEA and `u512 % N` | Montgomery arithmetic modulo N or faster inverse | Cut key extraction materially |
+| P2 | SM2 verify/encrypt/decrypt | ~3.0–3.4x slower than GmSSL (keygen/sign already faster) | `src/sm2/group.zig` `mulWindow`, `mulWnaf`, `mulDoubleBasePublic` | Arbitrary-point scalar multiplication and field/point arithmetic | 5-bit constant-time window, joint sparse form, fewer field ops | Narrow ~3x gap |
+| P3 | SM3 | already ~0.88–0.93x of GmSSL (faster) | `src/sm3.zig` | Single-message path already competitive | Multi-buffer SIMD only for batch throughput | Small for single message |
+
+The P0–P2 items are algorithmic and portable; no assembly backend is required
+for them.
 
 ---
 
@@ -186,17 +206,29 @@
 - [ ] SM4 GCM: CLMUL-based GHASH
 - [ ] Conditional compilation with `@import("builtin")` target CPU features
 
-#### 4.2 Assembly Backends
-- [ ] SM2 scalar multiplication: optimized windowed NAF
-- [ ] SM2 point operations: projective coordinate optimizations
-- [ ] SM9 pairing: optimized Miller loop
-- [ ] Consider inline assembly for critical paths (with Zig `@asm`)
+#### 4.2 Algorithmic Optimizations (no assembly)
+- [x] SM2: fixed-base 4-bit comb table for `G`
+- [x] SM2: 4-bit window with mixed addition and batch inversion
+- [x] SM2: 5-bit wNAF for public scalar multiplication
+- [x] SM2: Jacobian doubling specialized for `a = -3`
+- [x] SM9: Montgomery Fp multiplication, precomputed Frobenius, Jacobian scalar multiplication
+- [x] SM9: fixed-base 4-bit comb table and binary extended-Euclid mod-N inverse
+- [ ] SM4 GCM: replace bitwise GHASH with a 4-bit Shoup table or 8-bit table
+- [ ] ZUC: local-state keystream loop (keep LFSR/R1/R2 in registers)
+- [ ] SM9: Montgomery arithmetic modulo N / faster key-extraction inverse
+- [ ] SM2: constant-time 5-bit secret window or signed-window scalar multiplication
+- [ ] SM2: genuine simultaneous double-base multiplication for verify
+- [ ] SM9: projective coordinates + sparse line functions for Miller loop
+- [ ] SM3: multi-buffer SIMD for batch hashing
+
+> Assembly backends are intentionally not planned; the project targets portable
+> Zig implementations.
 
 #### 4.3 Benchmarking Infrastructure
 - [x] Standardize benchmark methodology (warmup, iterations, statistical analysis)
 - [ ] Add benchmark comparison with:
   - [ ] Tongsuo (LibreSSL fork with GM support)
-  - [ ] GmSSL
+  - [x] GmSSL (`scripts/bench_gmssl_sm9.c`, `scripts/bench_gmssl_all.c`)
   - [ ] Bouncy Castle (Java GM implementation)
 - [x] Add benchmark results to `docs/performance.md`
 - [ ] Add performance regression CI job
