@@ -176,7 +176,7 @@
 - [x] Implement the standard SM9 sign/verify/encrypt/decrypt core on the new pairing
 - [x] Implement standard SM9 key agreement on the new core
 - [x] Remove the legacy `SM9Context`/`sign`/`encrypt` public APIs and their tests
-- [ ] Cross-validate the standard core with the local GmSSL CLI/C implementation
+- [ ] Cross-validate the standard core with the local [GmSSL](../gmssl) or [Tongsuo](../tongsuo/) CLI/C implementation
 - [ ] Add batch signature verification
 - [x] Add key derivation (KDF with SM3)
 - [x] Add identity-based key agreement (already implemented, verify completeness)
