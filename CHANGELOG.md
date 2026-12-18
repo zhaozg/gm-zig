@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (most of it the field inversion that normalises the public key).*
 - `docs/performance.md` and `BenchLog.txt` refreshed from the new run; the
   SM2 comparison with GmSSL, Tongsuo and Bouncy Castle now states which side
-  hashes the message.
+  hashes the message, and a new subsection breaks gm-zig's own sign
+  (53.5 µs) and verify (137 µs) into their steps, showing why the three
+  reference columns have the opposite ordering (their timed sign pays for the
+  `(1+d)^-1` inversion — 73.8 µs of GmSSL's 82.8 µs — and the CSPRNG nonce).
 
 ### Fixed
 

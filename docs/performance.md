@@ -116,6 +116,42 @@ verify/encrypt/decrypt gap is the field arithmetic: GmSSL uses
 (~18 µs of the 21 µs); the curve operation itself (the fixed-base comb) is
 2.0 µs.
 
+### Why sign is faster than verify here — and not in the reference columns
+
+The algorithm makes signing the cheaper direction: `sign` is one scalar
+multiplication (`kG`) plus a mod-n inverse, `verify` is `sG + tP` — two scalar
+multiplications and an addition. gm-zig follows that ordering (53.6 µs vs
+137 µs). The three reference columns do not: all three compute the
+`(1+d)^-1` inversion and draw the CSPRNG nonce inside the timed sign, and that
+fixed cost exceeds verify's extra curve work. Measured in a C program linked
+against the same GmSSL build on this machine, `sm2_do_sign` is 82.8 µs, of
+which 73.8 µs is the `(1+d)^-1 mod n` inversion
+(`sm2_z256_modn_mont_inv`, a Fermat exponentiation to `n-2` in Montgomery
+form); `kG` is 7.1 µs and `sG + tP + get_xy` is 62.2 µs (`sm2_do_verify`
+64.7 µs). So GmSSL's sign is not slow at the curve, it is slow at one scalar
+inversion — the same step that costs gm-zig 16.2 µs (binary extended Euclid).
+Tongsuo's `sm2_sign` does the same two steps per signature
+(`ossl_ec_group_do_inverse_ord` and `BN_priv_rand_range_ex`).
+
+Cost breakdown of gm-zig's own two paths (ReleaseFast, best of 3 runs of 3000):
+
+| step | sign | verify |
+|---|---:|---:|
+| CSPRNG nonce `k` | 0.4 µs | — |
+| `kG` / `sG` (fixed-base comb, no doublings) | 21.7 µs | 21.2 µs |
+| `tP` (5-bit wNAF, variable base) | — | 100.2 µs |
+| `affineCoordinates` (field inversion) | 14.2 µs | ~15 µs |
+| `(1+d)^-1` mod n | 16.2 µs | — |
+| scalar mul/add | 0.1 µs | — |
+| **measured `sign` / `verify`** | **53.5 µs** | **137 µs** |
+
+Verify is 2.6x sign rather than the textbook 2x because only the generator gets
+a comb: `kG` and `sG` are one table walk each, while `t·P` needs the
+256-doubling wNAF chain. Sign's two inversions (30 µs together) are 57% of its
+time, and its field inversion (fiat `divstep`, 741 constant-time rounds, 14.2 µs)
+is 2.5x GmSSL's 5.6 µs for the same operation — the clearest remaining win on
+the sign path.
+
 ## Comparison with Tongsuo 8.5.0 (OpenSSL 3.5.4) and Bouncy Castle 1.67
 
 `scripts/bench_tongsuo_all.c` and `scripts/bench_bouncycastle/BenchGM.java`
