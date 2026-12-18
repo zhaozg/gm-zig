@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **CI, `scripts/security_lint.sh`**: the "randomness goes through
+  `src/random.zig`" check reported a false positive on the Linux runner for a
+  file that does import it. `code_lines | grep -q` lets `grep` exit on the
+  first match and sends SIGPIPE (141) to the upstream `awk`; under
+  `set -o pipefail` that becomes the pipeline status, so the `if !` fired on
+  the case it is supposed to accept. The matches are captured into a variable
+  now, like the other checks in the script.
+- **CI, Windows tests**: `.gitattributes` keeps every text file LF on all
+  platforms and leaves `src/test/data` completely alone. The PKCS#8 fixture is
+  compared byte-for-byte against the encoder output, and a CRLF checkout made
+  `expectEqualStrings` fail on `\r\n` vs `\n`.
+- **CI, `zig build valgrind`**: the leak-check binary is now built for baseline
+  x86-64 instead of the host CPU. On the AMD EPYC 9V45 runners (znver5) a
+  native build lowered `@bitReverse(u128)` in `SM4_GCM.blockToPoly` to
+  `vgf2p8affineqb` (GFNI) and used AVX-512 across the binary; valgrind does not
+  emulate either, so the guest died with SIGILL before the leak checker ran.
+
 ## [0.4.0] - 2026-12-18
 
 Phase 4 of `ROADMAP.md`: performance. Every change below is portable Zig — no

@@ -131,11 +131,28 @@ pub fn build(b: *std.Build) void {
     // (valgrind is not available on macOS/Windows); `std.testing.allocator`
     // already reports leaks in the normal test run, this adds the
     // system-allocator view.
+    //
+    // The test binary is built for a baseline x86-64 CPU, not the host's: a
+    // native build uses whatever the host supports, and valgrind emulates far
+    // less than a modern CPU offers, so the guest dies with SIGILL before the
+    // leak checker sees anything. On the GitHub runners (AMD EPYC 9V45, i.e.
+    // znver5) `@bitReverse(u128)` in SM4-GCM's `blockToPoly` was lowered to
+    // `vgf2p8affineqb` (GFNI), and the host also enables AVX-512 (zmm). This
+    // is a correctness check, not a benchmark, so the baseline cost is free.
     // ---------------------------------------------------------------------
     const valgrind_step = b.step("valgrind", "Run the allocator-heavy tests under valgrind --leak-check=full (Linux)");
+    const leak_target = if (target.result.cpu.arch == .x86_64)
+        b.resolveTargetQuery(.{
+            .cpu_arch = .x86_64,
+            .os_tag = target.result.os.tag,
+            .abi = target.result.abi,
+            .cpu_model = .baseline,
+        })
+    else
+        target;
     const leak_mod = b.createModule(.{
         .root_source_file = b.path("src/leak_check.zig"),
-        .target = target,
+        .target = leak_target,
         .optimize = optimize,
     });
     const leak_tests = b.addTest(.{ .root_module = leak_mod });
