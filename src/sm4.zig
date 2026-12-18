@@ -448,10 +448,11 @@ pub const SM4_CTR = struct {
 
 /// SM4 in GCM mode (Galois/Counter Mode, SP 800-38D).
 ///
-/// The GHASH multiplication uses a 4-bit Shoup table built from `H = E_K(0)`
-/// in `init`; the field elements are kept in a `u128` polynomial
-/// representation, which is several times faster than the bit-by-bit version
-/// while staying portable (no CLMUL required).
+/// The GHASH multiplication uses an 8-bit Shoup table built from `H = E_K(0)`
+/// in `init`, plus a table for the reduction of the eight bits that overflow a
+/// byte shift. Field elements are kept in a `u128` polynomial representation,
+/// which is an order of magnitude faster than the bit-by-bit version while
+/// staying portable (no CLMUL required).
 ///
 /// Errors: none. `encrypt` panics in debug mode when the output is smaller
 /// than the plaintext; `decrypt` returns `false` for a bad tag and leaves the
@@ -461,8 +462,9 @@ pub const SM4_GCM = struct {
     /// Hash subkey `H = E_K(0)` in the polynomial representation used by
     /// `ghashMul` (bit 0 = coefficient of x^0).
     h: u128,
-    /// 4-bit table: `table[i]` is `i·H`, `i` read as a 4-bit polynomial.
-    table: [16]u128,
+    /// 8-bit table: `table[b]` is `b·H`, `b` read as an 8-bit polynomial whose
+    /// most significant bit is the constant term.
+    table: [256]u128,
 
     /// Initialize a GCM context with key (computes `H = E_K(0)` and the
     /// GHASH table).
@@ -474,14 +476,18 @@ pub const SM4_GCM = struct {
         sm4_ctx.encryptBlock(&h_bytes, &h_bytes);
         const h = blockToPoly(&h_bytes);
 
-        var table: [16]u128 = @splat(0);
-        table[8] = h;
-        table[4] = mulX(table[8]);
-        table[2] = mulX(table[4]);
-        table[1] = mulX(table[2]);
-        for (1..16) |i| {
-            if (i & (i - 1) == 0) continue; // powers of two are set above
-            table[i] = table[i & (i - 1)] ^ table[i & (~i + 1)];
+        // table[b] = b·H. The eight single-bit entries are x^k·H, the rest
+        // are XORs of the bits set in b.
+        var table: [256]u128 = @splat(0);
+        table[0x80] = h;
+        var k: usize = 1;
+        while (k < 8) : (k += 1) {
+            const bit: usize = @as(usize, 0x80) >> @intCast(k);
+            table[bit] = mulX(table[bit << 1]);
+        }
+        for (1..256) |b| {
+            if (b & (b - 1) == 0) continue; // single-bit entries are set above
+            table[b] = table[b & (b - 1)] ^ table[b & (~b + 1)];
         }
 
         return .{
@@ -510,15 +516,31 @@ pub const SM4_GCM = struct {
         mem.writeInt(u128, out, @bitReverse(v), .big);
     }
 
-    /// `y · H` with the 4-bit Shoup table.
+    /// Reduction of the eight bits that a byte shift pushes out of the
+    /// register: `red8[r]` is `r·x^8 mod (x^128 + x^7 + x^2 + x + 1)`, i.e.
+    /// `r` multiplied by `0x87` without carries.
+    const red8: [256]u128 = blk: {
+        @setEvalBranchQuota(20_000);
+        var t: [256]u128 = @splat(0);
+        for (0..256) |r| {
+            var acc: u128 = 0;
+            for (0..8) |j| {
+                if ((r >> @intCast(j)) & 1 != 0) acc ^= @as(u128, 0x87) << @intCast(j);
+            }
+            t[r] = acc;
+        }
+        break :blk t;
+    };
+
+    /// `y · H` with the 8-bit Shoup table: one reduction lookup and one table
+    /// lookup per byte of `y`, most significant byte first.
     fn ghashMul(self: *const SM4_GCM, y: u128) u128 {
         var z: u128 = 0;
-        var nibble_index: usize = 0;
-        while (nibble_index < 32) : (nibble_index += 1) {
-            const shift: u7 = @intCast(124 - 4 * nibble_index);
-            const nibble: u4 = @truncate(y >> shift);
-            z = mulX(mulX(mulX(mulX(z))));
-            z ^= self.table[nibble];
+        var byte_index: usize = 0;
+        while (byte_index < 16) : (byte_index += 1) {
+            const shift: u7 = @intCast(120 - 8 * byte_index);
+            const byte: u8 = @truncate(y >> shift);
+            z = (z << 8) ^ red8[@as(usize, @intCast(z >> 120))] ^ self.table[byte];
         }
         return z;
     }

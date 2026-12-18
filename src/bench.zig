@@ -251,6 +251,7 @@ fn addAllBenchmarks(bench: *zbench.Benchmark) !void {
     try bench.add("SM3 hash 1M   ", sm3_bench.benchSm3Hash1M, .{});
     try bench.add("SM3 hash 10M  ", sm3_bench.benchSm3Hash10M, .{});
     try bench.add("SM3 CMAC 1K   ", sm3_bench.benchSm3Cmac1K, .{});
+    try bench.add("SM3 x4.. 1K   ", sm3_bench.benchSm3HashMany1K, .{});
     try bench.add("SM3 PBKDF2 4k ", sm3_bench.benchSm3Pbkdf2, .{});
 
     // SM4 benchmarks

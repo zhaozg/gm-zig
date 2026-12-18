@@ -266,20 +266,27 @@ pub const ZUC = struct {
     /// Errors: none.
     pub fn generateKeystream(self: *ZUC, keystream: []u32) void {
         const len = keystream.len;
+        if (len == 0) return;
+
+        // Keep the LFSR, R1 and R2 in locals for the whole batch and step the
+        // LFSR as a ring buffer: the new word overwrites the slot of the word
+        // that is dropped, so nothing is shifted. Groups of 16 words return the
+        // ring to its starting alignment, which makes every tap index a
+        // compile-time constant.
+        var g = Gen{ .s = self.lfsr, .r1 = self.r1, .r2 = self.r2 };
         var i: usize = 0;
-
-        while (i + 4 <= len) {
-            keystream[i + 0] = self.generateKeyword();
-            keystream[i + 1] = self.generateKeyword();
-            keystream[i + 2] = self.generateKeyword();
-            keystream[i + 3] = self.generateKeyword();
-            i += 4;
+        while (i + 16 <= len) : (i += 16) {
+            comptime var k: usize = 0;
+            inline while (k < 16) : (k += 1) keystream[i + k] = g.word(k);
         }
-
-        while (i < len) {
-            keystream[i] = self.generateKeyword();
-            i += 1;
+        var base: usize = 0;
+        while (i < len) : (i += 1) {
+            keystream[i] = g.word(base);
+            base = (base + 1) & 15;
         }
+        self.lfsr = g.s;
+        self.r1 = g.r1;
+        self.r2 = g.r2;
     }
 
     /// XOR the keystream over `input`, writing `output`.
@@ -301,11 +308,18 @@ pub const ZUC = struct {
             self.generateKeystream(batch);
 
             const batch_bytes: usize = @min(remaining, batch_words * 4);
-            for (0..batch_bytes) |j| {
-                const word_idx = j / 4;
+            // XOR the keystream a word at a time; the keystream word is a
+            // big-endian 4-byte group.
+            const full_words = batch_bytes / 4;
+            for (0..full_words) |j| {
+                const inp = input[offset + j * 4 ..][0..4];
+                const out = output[offset + j * 4 ..][0..4];
+                const p = mem.readInt(u32, inp, .big) ^ batch[j];
+                mem.writeInt(u32, out, p, .big);
+            }
+            for (full_words * 4..batch_bytes) |j| {
                 const byte_pos = 3 - (j % 4);
-                const shift_amt = @as(u5, @intCast(byte_pos)) * 8;
-                const key_byte = @as(u8, @truncate(batch[word_idx] >> shift_amt));
+                const key_byte = @as(u8, @truncate(batch[full_words] >> @intCast(byte_pos * 8)));
                 output[offset + j] = input[offset + j] ^ key_byte;
             }
 
@@ -871,6 +885,61 @@ pub const ZUC_AEAD = struct {
         dec_zuc.crypt(ciphertext, plaintext);
 
         return true;
+    }
+};
+
+/// The keystream generator kept in locals, addressed through a ring buffer.
+///
+/// `word(base)` is the same step as `ZUC.generateKeyword`, but the LFSR is not
+/// shifted: the word that is produced is written into the slot of the word that
+/// is dropped, and `base` advances. A compile-time `base` folds every tap index
+/// to a constant.
+const Gen = struct {
+    s: [16]u32,
+    r1: u32,
+    r2: u32,
+
+    inline fn word(self: *Gen, base: usize) u32 {
+        const s = &self.s;
+        const s0 = s[(base + 0) & 15];
+        const s2 = s[(base + 2) & 15];
+        const s4 = s[(base + 4) & 15];
+        const s5 = s[(base + 5) & 15];
+        const s7 = s[(base + 7) & 15];
+        const s9 = s[(base + 9) & 15];
+        const s10 = s[(base + 10) & 15];
+        const s11 = s[(base + 11) & 15];
+        const s13 = s[(base + 13) & 15];
+        const s14 = s[(base + 14) & 15];
+        const s15 = s[(base + 15) & 15];
+
+        const x0 = ((s15 & 0x7FFF8000) << 1) | (s14 & 0xFFFF);
+        const x1 = ((s11 & 0xFFFF) << 16) | (s9 >> 15);
+        const x2 = ((s7 & 0xFFFF) << 16) | (s5 >> 15);
+        const x3 = ((s2 & 0xFFFF) << 16) | (s0 >> 15);
+
+        const r1 = self.r1;
+        const r2 = self.r2;
+        const w = (x0 ^ r1) +% r2;
+
+        const w1 = r1 +% x1;
+        const w2 = r2 ^ x2;
+        const u = l1((w1 << 16) | (w2 >> 16));
+        const v = l2((w2 << 16) | (w1 >> 16));
+
+        self.r1 = makeU32(S0[u >> 24], S1[(u >> 16) & 0xFF], S0[(u >> 8) & 0xFF], S1[u & 0xFF]);
+        self.r2 = makeU32(S0[v >> 24], S1[(v >> 16) & 0xFF], S0[(v >> 8) & 0xFF], S1[v & 0xFF]);
+
+        var a: u64 = s0;
+        a += @as(u64, s0) << 8;
+        a += @as(u64, s4) << 20;
+        a += @as(u64, s10) << 21;
+        a += @as(u64, s13) << 17;
+        a += @as(u64, s15) << 15;
+        a = (a & 0x7FFFFFFF) + (a >> 31);
+        s[base & 15] = @truncate((a & 0x7FFFFFFF) + (a >> 31));
+
+        return x3 ^ w;
     }
 };
 

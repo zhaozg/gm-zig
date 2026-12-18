@@ -115,6 +115,21 @@ pub fn benchSm3Cmac1K(allocator: std.mem.Allocator) void {
     std.mem.doNotOptimizeAway(tag);
 }
 
+/// Multi-buffer SM3: eight 1 KB messages hashed in one vectorised pass
+pub fn benchSm3HashMany1K(allocator: std.mem.Allocator) void {
+    const lanes = sm3.simd_lanes;
+    const messages = allocator.alloc([]const u8, lanes) catch return;
+    defer allocator.free(messages);
+    const buf = allocator.alloc(u8, lanes * 1024) catch return;
+    defer allocator.free(buf);
+    var prng = std.Random.DefaultPrng.init(3);
+    prng.random().bytes(buf);
+    for (messages, 0..) |*m, i| m.* = buf[i * 1024 ..][0..1024];
+    var digests: [8][32]u8 = undefined;
+    sm3.hashMany(messages, digests[0..lanes]) catch return;
+    std.mem.doNotOptimizeAway(digests);
+}
+
 /// PBKDF2-HMAC-SM3, 4096 iterations, 32-byte output
 pub fn benchSm3Pbkdf2(allocator: std.mem.Allocator) void {
     _ = allocator;

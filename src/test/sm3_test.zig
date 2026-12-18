@@ -227,3 +227,49 @@ test "SM3 hash function large input" {
 fn hashChunk(chunk: []const u8, out: *[32]u8) void {
     SM3.hash(chunk, out, .{});
 }
+
+test "hashMany matches hash for equal-length messages" {
+    const allocator = testing.allocator;
+    const L = sm3.simd_lanes;
+
+    // Lengths around the padding boundaries (55/56/63/64/65) and across
+    // several vector groups.
+    const lengths = [_]usize{ 0, 1, 55, 56, 63, 64, 65, 127, 128, 1000 };
+    const counts = [_]usize{ 0, 1, 2, 3, L - 1, L, L + 1, 2 * L + 1 };
+
+    for (lengths) |len| {
+        for (counts) |count| {
+            if (count == 0) continue;
+            const buf = try allocator.alloc(u8, len * count);
+            defer allocator.free(buf);
+            var prng = std.Random.DefaultPrng.init(@intCast(len * 31 + count));
+            prng.random().bytes(buf);
+
+            const messages = try allocator.alloc([]const u8, count);
+            defer allocator.free(messages);
+            for (messages, 0..) |*m, i| m.* = buf[i * len ..][0..len];
+
+            const out = try allocator.alloc([32]u8, count);
+            defer allocator.free(out);
+            try sm3.hashMany(messages, out);
+
+            for (messages, out) |m, got| {
+                const want = sm3.hash(m);
+                try testing.expectEqualSlices(u8, &want, &got);
+            }
+        }
+    }
+
+    // Mismatched lengths and counts are rejected.
+    var out2: [2][32]u8 = undefined;
+    try testing.expectError(error.InvalidInput, sm3.hashMany(&.{ "a", "bb" }, &out2));
+    var out1: [1][32]u8 = undefined;
+    try testing.expectError(error.InvalidInput, sm3.hashMany(&.{ "a", "b" }, &out1));
+}
+
+test "hashMany handles a single message and an empty slice" {
+    var out1: [1][32]u8 = undefined;
+    try sm3.hashMany(&.{"abc"}, &out1);
+    try testing.expectEqualSlices(u8, &sm3.hash("abc"), &out1[0]);
+    try sm3.hashMany(&.{}, &.{});
+}

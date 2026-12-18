@@ -293,6 +293,197 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// Multi-buffer hashing (SIMD across messages)
+// ---------------------------------------------------------------------------
+
+/// Number of messages hashed in parallel by [`hashMany`]: eight lanes when the
+/// target has 256-bit integer vectors (AVX2), four otherwise (SSE2, NEON,
+/// WASM `v128`). The choice is made at compile time from the target's CPU
+/// features; the code is the same portable `@Vector` code either way, so a
+/// target without vector support still computes the right answer (just
+/// without the speed-up).
+pub const simd_lanes: usize = switch (builtin.cpu.arch) {
+    .x86_64, .x86 => if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx2)) 8 else 4,
+    else => 4,
+};
+
+/// One compression function over `L` independent messages.
+///
+/// Each of `a..h` and each message-schedule word is an `L`-lane vector, so one
+/// pass of the round function advances `L` hashes at once.
+fn compressVec(comptime L: usize, s: *[8]@Vector(L, u32), blocks: *const [L][SM3.block_length]u8) void {
+    @setEvalBranchQuota(40_000);
+    const V = @Vector(L, u32);
+
+    const rotl = struct {
+        inline fn call(x: V, comptime k: u5) V {
+            const kk: u6 = k;
+            if (kk == 0) return x;
+            const l: @Vector(L, u5) = @splat(@intCast(kk));
+            const r: @Vector(L, u5) = @splat(@intCast(32 - kk));
+            return (x << l) | (x >> r);
+        }
+    }.call;
+    const p0v = struct {
+        inline fn call(x: V) V {
+            return x ^ rotl(x, 9) ^ rotl(x, 17);
+        }
+    }.call;
+    const p1v = struct {
+        inline fn call(x: V) V {
+            return x ^ rotl(x, 15) ^ rotl(x, 23);
+        }
+    }.call;
+
+    var w: [68]V = undefined;
+    var w1: [64]V = undefined;
+
+    inline for (0..16) |j| {
+        var lane: [L]u32 = undefined;
+        inline for (0..L) |i| lane[i] = mem.readInt(u32, blocks[i][j * 4 ..][0..4], .big);
+        w[j] = lane;
+    }
+    inline for (16..68) |j| {
+        w[j] = p1v(w[j - 16] ^ w[j - 9] ^ rotl(w[j - 3], 15)) ^ rotl(w[j - 13], 7) ^ w[j - 6];
+    }
+    inline for (0..64) |j| w1[j] = w[j] ^ w[j + 4];
+
+    var a = s[0];
+    var b = s[1];
+    var c = s[2];
+    var dd = s[3];
+    var e = s[4];
+    var f = s[5];
+    var g = s[6];
+    var h = s[7];
+
+    inline for (0..64) |j| {
+        const t_j: V = @splat(if (j < 16) @as(u32, 0x79CC4519) else @as(u32, 0x7A879D8A));
+        const ss1 = rotl(rotl(a, 12) +% e +% rotl(t_j, @intCast(j % 32)), 7);
+        const ss2 = ss1 ^ rotl(a, 12);
+
+        const ff_j = if (j < 16) a ^ b ^ c else (a & b) | (a & c) | (b & c);
+        const gg_j = if (j < 16) e ^ f ^ g else (e & f) | (~e & g);
+
+        const tt1 = ff_j +% dd +% ss2 +% w1[j];
+        const tt2 = gg_j +% h +% ss1 +% w[j];
+
+        dd = c;
+        c = rotl(b, 9);
+        b = a;
+        a = tt1;
+        h = g;
+        g = rotl(f, 19);
+        f = e;
+        e = p0v(tt2);
+    }
+
+    s[0] ^= a;
+    s[1] ^= b;
+    s[2] ^= c;
+    s[3] ^= dd;
+    s[4] ^= e;
+    s[5] ^= f;
+    s[6] ^= g;
+    s[7] ^= h;
+}
+
+/// Pad `msg` (length `len`) and return its last one or two blocks.
+///
+/// `tail[0..n]` are the 64-byte blocks to compress after the message's full
+/// blocks; `n` is 1 or 2.
+fn paddedTail(msg: []const u8, tail: *[2][SM3.block_length]u8) usize {
+    const len = msg.len;
+    const full = len - (len % SM3.block_length);
+    const rest = len - full;
+    const nblocks: usize = if (rest + 9 <= SM3.block_length) 1 else 2;
+
+    var i: usize = 0;
+    while (i < nblocks) : (i += 1) {
+        tail[i] = @splat(0);
+        const lo = i * SM3.block_length;
+        if (rest > lo) {
+            const n = @min(SM3.block_length, rest - lo);
+            @memcpy(tail[i][0..n], msg[full + lo ..][0..n]);
+        }
+    }
+    // 0x80 terminator right after the message, 64-bit big-endian bit length at
+    // the end of the last block.
+    const term_off = rest % SM3.block_length;
+    tail[term_off / SM3.block_length][term_off % SM3.block_length] = 0x80;
+    mem.writeInt(u64, tail[nblocks - 1][SM3.block_length - 8 ..][0..8], @as(u64, len) * 8, .big);
+    return nblocks;
+}
+
+/// Hash `L` messages of the same length with one vectorised compression
+/// function, writing their digests to `out`.
+fn hashVec(comptime L: usize, msgs: *const [L][]const u8, out: *[L][SM3.digest_length]u8) void {
+    const V = @Vector(L, u32);
+    const iv = [8]u32{ 0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600, 0xa96f30bc, 0x163138aa, 0xe38dee4d, 0xb0fb0e4e };
+
+    var s: [8]V = undefined;
+    for (0..8) |j| s[j] = @splat(iv[j]);
+
+    const len = msgs[0].len;
+    const nfull = len / SM3.block_length;
+    var b: usize = 0;
+    while (b < nfull) : (b += 1) {
+        var blocks: [L][SM3.block_length]u8 = undefined;
+        inline for (0..L) |i| @memcpy(&blocks[i], msgs[i][b * SM3.block_length ..][0..SM3.block_length]);
+        compressVec(L, &s, &blocks);
+    }
+
+    var tails: [L][2][SM3.block_length]u8 = undefined;
+    var ntail: [L]usize = undefined;
+    for (0..L) |i| ntail[i] = paddedTail(msgs[i], &tails[i]);
+    // Equal lengths imply equal tail block counts.
+    var t: usize = 0;
+    while (t < ntail[0]) : (t += 1) {
+        var blocks: [L][SM3.block_length]u8 = undefined;
+        for (0..L) |i| blocks[i] = tails[i][t];
+        compressVec(L, &s, &blocks);
+    }
+
+    for (0..8) |j| {
+        const lanes: [L]u32 = s[j];
+        for (out, 0..) |*o, i| mem.writeInt(u32, o[4 * j ..][0..4], lanes[i], .big);
+    }
+}
+
+/// Hash many messages of the same length, `simd_lanes` at a time, with a
+/// vectorised compression function (`@Vector(simd_lanes, u32)`).
+///
+/// Every message must have the same length, so that all lanes run the same
+/// sequence of padding blocks; `out.len` must equal `messages.len`. When the
+/// message count is not a multiple of `simd_lanes`, the trailing group is
+/// padded with copies of the last message and the extra results are dropped.
+///
+/// This is the batch path: for a single message use [`hash`] or [`SM3`].
+///
+/// Errors: `InvalidInput` when `messages.len != out.len` or the message
+/// lengths differ. An empty `messages` slice does nothing.
+pub fn hashMany(messages: []const []const u8, out: [][SM3.digest_length]u8) KdfError!void {
+    if (messages.len != out.len) return error.InvalidInput;
+    if (messages.len == 0) return;
+
+    const len = messages[0].len;
+    for (messages) |m| {
+        if (m.len != len) return error.InvalidInput;
+    }
+
+    const L = simd_lanes;
+    var i: usize = 0;
+    while (i < messages.len) : (i += L) {
+        var group: [L][]const u8 = undefined;
+        for (0..L) |k| group[k] = if (i + k < messages.len) messages[i + k] else messages[messages.len - 1];
+        var digests: [L][SM3.digest_length]u8 = undefined;
+        hashVec(L, &group, &digests);
+        const n = @min(L, messages.len - i);
+        for (0..n) |k| out[i + k] = digests[k];
+    }
+}
+
 /// Errors returned by the key-derivation helpers in this module.
 ///
 /// The names follow the library-wide `GmError` taxonomy in `src/root.zig`.

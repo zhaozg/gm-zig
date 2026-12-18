@@ -191,7 +191,9 @@ pub const SM2 = struct {
         const delta = p.z.sq();
         const gamma = p.y.sq();
         const beta = p.x.mul(gamma);
-        const alpha = p.x.sub(delta).mul(p.x.add(delta)).mul(Fe.fromInt(3) catch unreachable);
+        // 3·(X - Z²)(X + Z²), with the multiplication by 3 as an add.
+        const t = p.x.sub(delta).mul(p.x.add(delta));
+        const alpha = t.add(t).add(t);
         const x3 = alpha.sq().sub(beta.dbl().dbl().dbl());
         const z3 = p.y.add(p.z).sq().sub(gamma).sub(delta);
         const y3 = alpha.mul(beta.dbl().dbl().sub(x3)).sub(gamma.sq().dbl().dbl().dbl());
@@ -277,6 +279,11 @@ pub const SM2 = struct {
     pub fn affineCoordinates(p: SM2) AffineCoordinates {
         if (p.z.isZero()) {
             return AffineCoordinates.identityElement;
+        }
+        // Points that are already affine (parsed public keys, the generator)
+        // need no inversion.
+        if (p.z.equivalent(Fe.one)) {
+            return .{ .x = p.x, .y = p.y };
         }
         const zinv = p.z.invert();
         const zinv2 = zinv.sq(); // Z⁻²
@@ -398,18 +405,19 @@ pub const SM2 = struct {
         return r;
     }
 
+    /// Constant-time multiplication by a secret scalar: 4-bit fixed window, one
+    /// mixed addition per window and four doublings between windows.
+    ///
+    /// The window table is kept in Jacobian coordinates. Converting it to
+    /// affine would need one field inversion (~15 us), which is more than the
+    /// handful of extra multiplications the un-normalised additions cost.
     fn mulWindow(p: SM2, s: [32]u8) SM2 {
         if (p.z.isZero()) return SM2.identityElement;
-        const p_aff = p.affineCoordinates();
-        var flat: [16]SM2 = undefined;
-        var table: [16]AffineCoordinates = undefined;
-        flat[0] = SM2.identityElement;
-        flat[1] = p;
+        var table: [16]SM2 = undefined;
+        table[0] = SM2.identityElement;
+        table[1] = p;
         var d: usize = 2;
-        while (d < 16) : (d += 1) {
-            flat[d] = flat[d - 1].addMixed(p_aff);
-        }
-        batchToAffine(&flat, &table);
+        while (d < 16) : (d += 1) table[d] = table[d - 1].add(p);
 
         var r = SM2.identityElement;
         var w: usize = 64;
@@ -419,9 +427,19 @@ pub const SM2 = struct {
             while (k < 4) : (k += 1) r = r.dbl();
             const byte = s[w / 2];
             const nobble: u4 = if (w % 2 == 0) @truncate(byte) else @truncate(byte >> 4);
-            r = r.addMixed(selectAffine(&table, nobble));
+            r = r.add(selectJacobian(&table, nobble));
         }
         return r;
+    }
+
+    /// Constant-time lookup of `points[digit]` (scan of the whole table).
+    fn selectJacobian(points: *const [16]SM2, digit: u4) SM2 {
+        var p = SM2.identityElement;
+        for (0..16) |i| {
+            const m: u1 = @intFromBool(@as(usize, digit) == i);
+            p.cMov(points[i], m);
+        }
+        return p;
     }
 
     /// Multiply an elliptic curve point by a scalar.
@@ -434,16 +452,16 @@ pub const SM2 = struct {
         return result;
     }
 
+    /// Variable-time multiplication by a public scalar: 5-bit wNAF, ~256
+    /// doublings and ~43 additions. The odd-multiple table stays in Jacobian
+    /// coordinates so that building it needs no inversion.
     fn mulWnaf(p: SM2, s: [32]u8) SM2 {
         if (p.z.isZero()) return SM2.identityElement;
         const p2 = p.dbl();
-        const p2_aff = p2.affineCoordinates();
-        var flat: [8]SM2 = undefined;
-        flat[0] = p;
+        var table: [8]SM2 = undefined;
+        table[0] = p;
         var j: usize = 1;
-        while (j < 8) : (j += 1) flat[j] = flat[j - 1].addMixed(p2_aff);
-        var table: [8]AffineCoordinates = undefined;
-        batchToAffine(&flat, &table);
+        while (j < 8) : (j += 1) table[j] = table[j - 1].add(p2);
 
         var n: u512 = std.mem.readInt(u256, &s, .little);
         var digits: [257]i8 = @splat(0);
@@ -471,7 +489,7 @@ pub const SM2 = struct {
             if (d != 0) {
                 const idx: usize = @intCast((@abs(@as(i16, d)) - 1) / 2);
                 const q = if (d > 0) table[idx] else table[idx].neg();
-                r = r.addMixed(q);
+                r = r.add(q);
             }
         }
         return r;
@@ -490,6 +508,12 @@ pub const SM2 = struct {
 
     /// Double-base multiplication of public parameters - Compute (p1*s1)+(p2*s2) *IN VARIABLE TIME*
     /// This can be used for signature verification.
+    ///
+    /// When `p1` is the generator, `s1*G` comes from the fixed-base comb (no
+    /// doublings at all) and only `s2*p2` needs the wNAF doubling chain, so the
+    /// two products are computed separately: an interleaved wNAF chain would
+    /// share the 256 doublings of `s2*p2` but would have to add ~43 mixed
+    /// additions for `G` that the comb does not need, which measures slower.
     ///
     /// Errors: `IdentityElement` if either product or the sum is the identity.
     pub fn mulDoubleBasePublic(p1: SM2, s1: [32]u8, p2: SM2, s2: [32]u8, endian: std.builtin.Endian) IdentityElementError!SM2 {
