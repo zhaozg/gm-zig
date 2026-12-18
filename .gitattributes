@@ -1,0 +1,12 @@
+# Line endings and binary handling.
+#
+# Every text file is stored and checked out with LF on all platforms. Several
+# tests compare generated output against the fixtures in src/test/data
+# byte-for-byte (`expectEqualStrings` on a PEM), so a CRLF checkout on Windows
+# makes them fail. Nothing in the repository is intentionally CRLF.
+
+* text=auto eol=lf
+
+# Fixtures are compared byte-for-byte and embedded with @embedFile — never
+# convert or normalise them.
+src/test/data/** -text

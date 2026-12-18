@@ -81,7 +81,13 @@ if [[ "$io_random_users" != "src/random.zig" ]]; then
 fi
 
 # The crypto modules must obtain randomness through random.zig.
-if ! code_lines src/sm2/scalar.zig | grep -q 'random\.zig'; then
+# Note: capture the matches instead of `| grep -q`. `grep -q` exits as soon as
+# it finds a match, which kills the upstream awk with SIGPIPE; under
+# `set -o pipefail` that non-zero status is the pipeline's status, so the check
+# fails on exactly the case it is supposed to accept (seen on the Linux CI
+# runner, which pipes more than one buffer's worth before grep stops reading).
+scalar_rand_lines="$(code_lines src/sm2/scalar.zig | grep 'random\.zig' || true)"
+if [[ -z "$scalar_rand_lines" ]]; then
   fail "src/sm2/scalar.zig no longer routes randomness through src/random.zig"
 fi
 
