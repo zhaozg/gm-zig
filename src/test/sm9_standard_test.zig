@@ -192,8 +192,8 @@ test "SM9 nonce and signature boundary rejection" {
 
     const master = standard.signMaster(1);
     const key = try standard.signUserKey(allocator, master, "boundary");
-    try testing.expectError(error.InvalidPrivateKey, standard.sign(allocator, "m", key, master.public_key, 0));
-    try testing.expectError(error.InvalidPrivateKey, standard.sign(allocator, "m", key, master.public_key, bn.N));
+    try testing.expectError(error.InvalidNonce, standard.sign(allocator, "m", key, master.public_key, 0));
+    try testing.expectError(error.InvalidNonce, standard.sign(allocator, "m", key, master.public_key, bn.N));
 
     const zero = standard.Signature{ .h = @splat(0), .S = key };
     try testing.expect(!try standard.verify(allocator, "m", zero, "boundary", master.public_key));
@@ -229,6 +229,6 @@ test "SM9 encryption message length boundaries" {
     }
 
     try testing.expectError(error.EmptyMessage, standard.encrypt(allocator, "", id, master.public_key, 1));
-    try testing.expectError(error.InvalidPrivateKey, standard.encrypt(allocator, "x", id, master.public_key, 0));
-    try testing.expectError(error.InvalidPrivateKey, standard.encrypt(allocator, "x", id, master.public_key, bn.N));
+    try testing.expectError(error.InvalidNonce, standard.encrypt(allocator, "x", id, master.public_key, 0));
+    try testing.expectError(error.InvalidNonce, standard.encrypt(allocator, "x", id, master.public_key, bn.N));
 }

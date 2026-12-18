@@ -66,6 +66,15 @@ pub fn build(b: *std.Build) void {
     // 确保所有测试都运行
     test_step.dependOn(&run_tests.step);
 
+    // Library-root tests (src/root.zig): these assert invariants that need the
+    // `gmlib` module itself, which the test module above cannot reference
+    // without duplicating files across modules.
+    const lib_tests = b.addTest(.{
+        .root_module = lib_mod,
+    });
+    const run_lib_tests = b.addRunArtifact(lib_tests);
+    test_step.dependOn(&run_lib_tests.step);
+
     // Add bench tool using zBench 0.15.
     const zbench_dep = b.dependency("zbench", .{
         .target = target,

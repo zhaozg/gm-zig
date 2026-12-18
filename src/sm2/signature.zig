@@ -68,7 +68,7 @@ pub fn sign(
 
     switch (options.hash_type) {
         .precomputed => {
-            if (message.len != 32) return error.InvalidPrecomputedHashLength;
+            if (message.len != 32) return error.InvalidLength;
             @memcpy(&message_hash, message);
         },
         .sm3 => {
@@ -170,7 +170,7 @@ pub fn verify(
 
     switch (options.hash_type) {
         .precomputed => {
-            if (message.len != 32) return error.InvalidPrecomputedHashLength;
+            if (message.len != 32) return error.InvalidLength;
             @memcpy(&message_hash, message);
         },
         .sm3 => {

@@ -55,7 +55,7 @@ pub const Ciphertext = struct {
         bytes: []const u8,
         format: CiphertextFormat,
     ) !Ciphertext {
-        if (bytes.len < 97) return error.InvalidCiphertextLength; // Minimum: C1(65) + C3(32)
+        if (bytes.len < 97) return error.InvalidLength; // Minimum: C1(65) + C3(32)
 
         const message_len = bytes.len - 97; // Total - C1 - C3
         const c2 = try allocator.alloc(u8, message_len);
@@ -182,7 +182,7 @@ pub fn decrypt(
     defer secure.zeroValue([32]u8, &private_key_copy);
 
     // Step 1: Extract C1 from ciphertext and verify it's a valid point
-    const c1_point = SM2.fromSec1(&ciphertext.c1) catch return error.InvalidC1Point;
+    const c1_point = SM2.fromSec1(&ciphertext.c1) catch return error.InvalidPoint;
     try c1_point.rejectIdentity();
 
     // Step 2: Check if h * C1 = O (should not happen for valid C1)
@@ -192,7 +192,7 @@ pub fn decrypt(
     var dc1_point = c1_point.mul(private_key_copy, .big) catch |err| {
         // 区分错误类型
         if (err == error.IdentityElement) {
-            return error.InvalidPrivateKey;
+            return error.InvalidKey;
         }
         return err;
     };
@@ -220,7 +220,7 @@ pub fn decrypt(
             break;
         }
     }
-    if (all_zero) return error.InvalidKDFOutput;
+    if (all_zero) return error.KDFComputationFailed;
 
     // Step 5: Compute M = C2 ⊕ t
     var message = try allocator.alloc(u8, ciphertext.c2.len);
@@ -240,7 +240,7 @@ pub fn decrypt(
     const u = hasher.finalResult();
 
     if (!utils.constantTimeEqual(&u, &ciphertext.c3)) {
-        return error.InvalidMAC;
+        return error.InvalidMac;
     }
 
     return message;

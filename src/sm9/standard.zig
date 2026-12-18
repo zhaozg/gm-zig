@@ -6,19 +6,76 @@ const pairing = @import("pairing_bn.zig");
 const hash = @import("hash.zig");
 const sm3_mod = @import("../sm3.zig");
 const SM3 = sm3_mod.SM3;
+const secure = @import("../secure.zig");
 
-pub const SignMaster = struct { private_key: bn.Fp, public_key: bn.G2 };
-pub const EncryptMaster = struct { private_key: bn.Fp, public_key: bn.G1 };
-pub const Signature = struct { h: [32]u8, S: bn.G1 };
-pub const Ciphertext = struct { C1: bn.G1, C2: []u8, C3: [32]u8, allocator: std.mem.Allocator };
+/// SM9 signing master key pair. `private_key` is secret; call `zeroize` when
+/// done with the copy.
+pub const SignMaster = struct {
+    private_key: bn.Fp,
+    public_key: bn.G2,
 
-pub const Error = error{
-    InvalidIdentity,
-    InvalidPrivateKey,
-    InvalidCiphertext,
-    InvalidMac,
-    EmptyMessage,
+    /// Clear the private-key copy held by this struct.
+    pub fn zeroize(self: *SignMaster) void {
+        secure.zeroValue(bn.Fp, &self.private_key);
+    }
 };
+
+/// SM9 encryption master key pair. `private_key` is secret; call `zeroize`
+/// when done with the copy.
+pub const EncryptMaster = struct {
+    private_key: bn.Fp,
+    public_key: bn.G1,
+
+    /// Clear the private-key copy held by this struct.
+    pub fn zeroize(self: *EncryptMaster) void {
+        secure.zeroValue(bn.Fp, &self.private_key);
+    }
+};
+
+/// SM9 signature `(h, S)`.
+pub const Signature = struct { h: [32]u8, S: bn.G1 };
+
+/// SM9 ciphertext. `C2` is heap-allocated with the allocator passed to
+/// `encrypt` and must be released with `deinit`.
+pub const Ciphertext = struct {
+    C1: bn.G1,
+    C2: []u8,
+    C3: [32]u8,
+    allocator: std.mem.Allocator,
+
+    /// Release `C2` (clearing it first).
+    pub fn deinit(self: Ciphertext) void {
+        freeZeroed(self.allocator, self.C2);
+    }
+};
+
+/// Errors returned by the SM9 public API.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`
+/// (`InvalidKey`, `InvalidNonce`, `InvalidIdentity`, `InvalidCiphertext`,
+/// `InvalidMac`, `EmptyMessage`); this set is a subset of it. Errors from
+/// `hash.HashError` (`InvalidInput`, `InvalidLength`, `KDFComputationFailed`)
+/// are propagated unchanged.
+pub const Error = error{
+    /// The identity (ID) is empty.
+    InvalidIdentity,
+    /// Master or user key is unusable for this identity: H1(ID) + ks == 0.
+    InvalidKey,
+    /// Nonce `r`, or the derived scalar `l`, is outside [1, N-1].
+    InvalidNonce,
+    /// Ciphertext or ephemeral point is malformed.
+    InvalidCiphertext,
+    /// `C3` (HMAC-SM3) verification failed.
+    InvalidMac,
+    /// The plaintext/message is empty.
+    EmptyMessage,
+} || std.mem.Allocator.Error || hash.HashError;
+
+/// Clear a heap buffer before releasing it.
+fn freeZeroed(allocator: std.mem.Allocator, buf: []u8) void {
+    secure.zero(buf);
+    allocator.free(buf);
+}
 
 fn bytes32(x: bn.Fp) [32]u8 {
     var out: [32]u8 = undefined;
@@ -90,56 +147,78 @@ fn wBytes(w: bn.Fp12) [384]u8 {
     return pairing.toBytes(w);
 }
 
+/// Errors: none. Returns the signing master key pair derived from `private_key`.
 pub fn signMaster(private_key: bn.Fp) SignMaster {
     return .{ .private_key = private_key, .public_key = bn.g2Mul(private_key, bn.P2) };
 }
 
+/// Errors: none. Returns the encryption master key pair derived from
+/// `private_key`.
 pub fn encryptMaster(private_key: bn.Fp) EncryptMaster {
     return .{ .private_key = private_key, .public_key = bn.g1Mul(private_key, bn.P1) };
 }
 
-pub fn signUserKey(allocator: std.mem.Allocator, master: SignMaster, id: []const u8) !bn.G1 {
+/// Extract a signing private key for `id`.
+///
+/// Errors: `InvalidIdentity` (empty id), `InvalidKey` (H1(ID) + ks == 0),
+/// `InvalidInput`, `InvalidLength`, `OutOfMemory`.
+pub fn signUserKey(allocator: std.mem.Allocator, master: SignMaster, id: []const u8) Error!bn.G1 {
     const x = try h1(allocator, id, 0x01);
     const t1 = addN(x, master.private_key);
-    if (t1 == 0) return Error.InvalidPrivateKey;
+    if (t1 == 0) return Error.InvalidKey;
     const t2 = mulN(master.private_key, invN(t1));
     return bn.g1Mul(t2, bn.P1);
 }
 
-pub fn encryptUserKey(allocator: std.mem.Allocator, master: EncryptMaster, id: []const u8) !bn.G2 {
+/// Extract an encryption private key for `id`.
+///
+/// Errors: `InvalidIdentity` (empty id), `InvalidKey` (H1(ID) + ke == 0),
+/// `InvalidInput`, `InvalidLength`, `OutOfMemory`.
+pub fn encryptUserKey(allocator: std.mem.Allocator, master: EncryptMaster, id: []const u8) Error!bn.G2 {
     const x = try h1(allocator, id, 0x03);
     const t1 = addN(x, master.private_key);
-    if (t1 == 0) return Error.InvalidPrivateKey;
+    if (t1 == 0) return Error.InvalidKey;
     const t2 = mulN(master.private_key, invN(t1));
     return bn.g2Mul(t2, bn.P2);
 }
 
 /// Sign with an explicit nonce. `r` must be in [1, N-1].
+///
+/// Errors: `InvalidNonce` (`r` outside [1, N-1], or `l = r - h == 0`),
+/// `InvalidInput`, `InvalidLength`, `OutOfMemory`.
 pub fn sign(
     allocator: std.mem.Allocator,
     message: []const u8,
     user_key: bn.G1,
     master_public: bn.G2,
     r: bn.Fp,
-) !Signature {
-    if (r == 0 or r >= bn.N) return Error.InvalidPrivateKey;
+) Error!Signature {
+    if (r == 0 or r >= bn.N) return Error.InvalidNonce;
 
     const g = pairing.pairing(bn.P1, master_public);
-    const w = pairing.f12Pow(g, r);
-    const h = try h2(allocator, message, &wBytes(w));
+    var w = pairing.f12Pow(g, r);
+    defer secure.zeroValue(bn.Fp12, &w);
+    var w_bytes = wBytes(w);
+    defer secure.zero(&w_bytes);
+    const h = try h2(allocator, message, &w_bytes);
     const l = subN(r, h);
-    if (l == 0) return Error.InvalidPrivateKey;
+    if (l == 0) return Error.InvalidNonce;
     const S = bn.g1Mul(l, user_key);
     return .{ .h = bytes32(h), .S = S };
 }
 
+/// Verify a signature. Returns `false` for structurally invalid signatures
+/// instead of an error; the comparison of `h` is constant-time.
+///
+/// Errors: `InvalidIdentity` (empty id), `InvalidInput`, `InvalidLength`,
+/// `OutOfMemory`.
 pub fn verify(
     allocator: std.mem.Allocator,
     message: []const u8,
     signature: Signature,
     id: []const u8,
     master_public: bn.G2,
-) !bool {
+) Error!bool {
     const h = load32(signature.h);
     if (h == 0 or h >= bn.N) return false;
     if (!bn.g1OnCurve(signature.S)) return false;
@@ -163,15 +242,21 @@ fn g1Bytes(p: bn.G1) [65]u8 {
     return out;
 }
 
+/// Encrypt `message` to `id` with an explicit nonce `r` in [1, N-1].
+///
+/// Errors: `EmptyMessage`, `InvalidNonce` (`r` outside [1, N-1]),
+/// `InvalidIdentity`, `InvalidInput`, `InvalidLength`, `KDFComputationFailed`,
+/// `OutOfMemory`. The returned ciphertext owns `C2`; release it with
+/// `Ciphertext.deinit`.
 pub fn encrypt(
     allocator: std.mem.Allocator,
     message: []const u8,
     id: []const u8,
     master_public: bn.G1,
     r: bn.Fp,
-) !Ciphertext {
+) Error!Ciphertext {
     if (message.len == 0) return Error.EmptyMessage;
-    if (r == 0 or r >= bn.N) return Error.InvalidPrivateKey;
+    if (r == 0 or r >= bn.N) return Error.InvalidNonce;
 
     const h1x = try h1(allocator, id, 0x03);
     const q = bn.g1Add(bn.g1Mul(h1x, bn.P1), master_public);
@@ -179,20 +264,22 @@ pub fn encrypt(
     const c1_bytes = g1Bytes(c1);
 
     const g = pairing.pairing(master_public, bn.P2);
-    const w = pairing.f12Pow(g, r);
-    const w_bytes = wBytes(w);
+    var w = pairing.f12Pow(g, r);
+    defer secure.zeroValue(bn.Fp12, &w);
+    var w_bytes = wBytes(w);
+    defer secure.zero(&w_bytes);
 
     const kdf_input = try allocator.alloc(u8, 64 + 384 + id.len);
-    defer allocator.free(kdf_input);
+    defer freeZeroed(allocator, kdf_input);
     @memcpy(kdf_input[0..64], c1_bytes[1..65]);
     @memcpy(kdf_input[64 .. 64 + 384], &w_bytes);
     @memcpy(kdf_input[64 + 384 ..], id);
 
     const k = try hash.kdf(kdf_input, message.len + 32, allocator);
-    defer allocator.free(k);
+    defer freeZeroed(allocator, k);
 
     const c2 = try allocator.alloc(u8, message.len);
-    errdefer allocator.free(c2);
+    errdefer freeZeroed(allocator, c2);
     for (message, k[0..message.len], 0..) |m, key, i| c2[i] = m ^ key;
 
     const c3 = sm3_mod.hmac(k[message.len .. message.len + 32], c2);
@@ -200,28 +287,35 @@ pub fn encrypt(
     return .{ .C1 = c1, .C2 = c2, .C3 = c3, .allocator = allocator };
 }
 
+/// Decrypt `ct` with the receiver's user key.
+///
+/// Errors: `InvalidCiphertext` (`C1` not on G1), `InvalidMac` (`C3` mismatch),
+/// `InvalidInput`, `InvalidLength`, `KDFComputationFailed`, `OutOfMemory`.
+/// The returned plaintext buffer is owned by the caller.
 pub fn decrypt(
     allocator: std.mem.Allocator,
     ct: Ciphertext,
     id: []const u8,
     user_key: bn.G2,
-) ![]u8 {
+) Error![]u8 {
     if (!bn.g1OnCurve(ct.C1)) return Error.InvalidCiphertext;
     const c1_bytes = g1Bytes(ct.C1);
-    const w = pairing.pairing(ct.C1, user_key);
-    const w_bytes = wBytes(w);
+    var w = pairing.pairing(ct.C1, user_key);
+    defer secure.zeroValue(bn.Fp12, &w);
+    var w_bytes = wBytes(w);
+    defer secure.zero(&w_bytes);
 
     const kdf_input = try allocator.alloc(u8, 64 + 384 + id.len);
-    defer allocator.free(kdf_input);
+    defer freeZeroed(allocator, kdf_input);
     @memcpy(kdf_input[0..64], c1_bytes[1..65]);
     @memcpy(kdf_input[64 .. 64 + 384], &w_bytes);
     @memcpy(kdf_input[64 + 384 ..], id);
 
     const k = try hash.kdf(kdf_input, ct.C2.len + 32, allocator);
-    defer allocator.free(k);
+    defer freeZeroed(allocator, k);
 
     const message = try allocator.alloc(u8, ct.C2.len);
-    errdefer allocator.free(message);
+    errdefer freeZeroed(allocator, message);
     for (ct.C2, k[0..ct.C2.len], 0..) |c, key, i| message[i] = c ^ key;
 
     const c3 = sm3_mod.hmac(k[ct.C2.len .. ct.C2.len + 32], ct.C2);
@@ -239,19 +333,27 @@ fn g1Raw(p: bn.G1) [64]u8 {
 }
 
 /// Generate the ephemeral G1 point sent to the peer.
+///
+/// Errors: `InvalidNonce` (`r` outside [1, N-1]), `InvalidIdentity`,
+/// `InvalidInput`, `InvalidLength`, `OutOfMemory`.
 pub fn keyExchangeBegin(
     allocator: std.mem.Allocator,
     master_public: bn.G1,
     peer_id: []const u8,
     r: bn.Fp,
-) !bn.G1 {
-    if (r == 0 or r >= bn.N) return Error.InvalidPrivateKey;
+) Error!bn.G1 {
+    if (r == 0 or r >= bn.N) return Error.InvalidNonce;
     const h1x = try h1(allocator, peer_id, 0x03);
     const q = bn.g1Add(bn.g1Mul(h1x, bn.P1), master_public);
     return bn.g1Mul(r, q);
 }
 
 /// Derive the shared key from both ephemeral points.
+///
+/// Errors: `InvalidNonce` (`own_r` outside [1, N-1]), `InvalidCiphertext`
+/// (`own_R`/`peer_R` not on G1), `InvalidInput`, `InvalidLength`,
+/// `KDFComputationFailed`, `OutOfMemory`. The returned key buffer is owned by
+/// the caller.
 pub fn keyExchangeShared(
     allocator: std.mem.Allocator,
     master_public: bn.G1,
@@ -263,17 +365,23 @@ pub fn keyExchangeShared(
     peer_R: bn.G1,
     role: KeyExchangeRole,
     key_len: usize,
-) ![]u8 {
-    if (own_r == 0 or own_r >= bn.N) return Error.InvalidPrivateKey;
+) Error![]u8 {
+    if (own_r == 0 or own_r >= bn.N) return Error.InvalidNonce;
     if (!bn.g1OnCurve(own_R) or !bn.g1OnCurve(peer_R)) return Error.InvalidCiphertext;
 
     const g = pairing.pairing(master_public, bn.P2);
-    const g1 = pairing.f12Pow(g, own_r);
-    const g2 = pairing.pairing(peer_R, user_key);
-    const g3 = pairing.f12Pow(g2, own_r);
-    const g1_bytes = wBytes(g1);
-    const g2_bytes = wBytes(g2);
-    const g3_bytes = wBytes(g3);
+    var g1 = pairing.f12Pow(g, own_r);
+    defer secure.zeroValue(bn.Fp12, &g1);
+    var g2 = pairing.pairing(peer_R, user_key);
+    defer secure.zeroValue(bn.Fp12, &g2);
+    var g3 = pairing.f12Pow(g2, own_r);
+    defer secure.zeroValue(bn.Fp12, &g3);
+    var g1_bytes = wBytes(g1);
+    defer secure.zero(&g1_bytes);
+    var g2_bytes = wBytes(g2);
+    defer secure.zero(&g2_bytes);
+    var g3_bytes = wBytes(g3);
+    defer secure.zero(&g3_bytes);
     const own_R_bytes = g1Raw(own_R);
     const peer_R_bytes = g1Raw(peer_R);
 
@@ -284,7 +392,7 @@ pub fn keyExchangeShared(
 
     const z_len = id_a.len + id_b.len + 64 + 64 + 384 * 3;
     const z = try allocator.alloc(u8, z_len);
-    defer allocator.free(z);
+    defer freeZeroed(allocator, z);
     var o: usize = 0;
     @memcpy(z[o .. o + id_a.len], id_a);
     o += id_a.len;

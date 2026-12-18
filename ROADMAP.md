@@ -70,11 +70,14 @@
 - [ ] Add `test "Constant-time properties"` — timing-based test for known patterns
 
 #### 1.4 Error Handling Unification
-- [ ] Define top-level `GmError` error set in `src/root.zig`
+- [x] Define top-level `GmError` error set in `src/root.zig`
 - [ ] Standardize error naming across all modules:
   - `InvalidEncoding`, `InvalidKey`, `VerificationFailed`, etc.
+  - [x] SM9 (`sm9.standard.Error`, `sm9.hash.HashError`, `sm9.pairing.PairingError`)
+  - [x] SM2 (`signature`, `encryption`, `utils`) — error sets are subsets of `GmError`
 - [ ] Ensure all public functions return proper error unions
 - [ ] Add error documentation to all public APIs
+  - [x] SM9 (`src/sm9/standard.zig`)
 
 ---
 

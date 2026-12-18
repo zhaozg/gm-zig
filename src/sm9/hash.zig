@@ -3,6 +3,7 @@
 const std = @import("std");
 const mem = std.mem;
 const SM3 = @import("../sm3.zig").SM3;
+const secure = @import("../secure.zig");
 
 pub const HashError = error{
     InvalidInput,
@@ -78,7 +79,10 @@ pub fn kdf(input: []const u8, output_len: usize, allocator: std.mem.Allocator) !
     if (input.len == 0) return HashError.InvalidInput;
 
     const output = try allocator.alloc(u8, output_len);
-    errdefer allocator.free(output);
+    errdefer {
+        secure.zero(output);
+        allocator.free(output);
+    }
 
     var offset: usize = 0;
     var counter: u32 = 1;
@@ -96,6 +100,7 @@ pub fn kdf(input: []const u8, output_len: usize, allocator: std.mem.Allocator) !
     }
 
     if (mem.allEqual(u8, output, 0)) {
+        secure.zero(output);
         allocator.free(output);
         return HashError.KDFComputationFailed;
     }
