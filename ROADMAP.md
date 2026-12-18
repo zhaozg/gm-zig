@@ -35,7 +35,7 @@ now **Phase 5**.
 | **Security** | 🟡 High | Long-lived key storage outside the zeroed SM2/SM9 paths relies on the caller; `common.Field` has no secure-zeroing helper (`docs/security.md`) |
 | **Security** | 🟡 High | Authentication comparisons use constant-time helpers, guarded by `scripts/ct_lint.sh`; ct-verif itself is not run (needs an F* toolchain) |
 | **Correctness** | 🟢 Medium | SM9 cross-validated with GmSSL in both directions, SM2/SM3/SM4 against OpenSSL and GmSSL vectors; more boundary vectors and randomized differential testing would still help |
-| **Performance** | 🟢 Medium | SM2 verify/encrypt/decrypt remain ~2.0–2.2x slower than GmSSL (portable 64-bit field code vs. `mulx/adcx` assembly). SM3 and SM4 are at 0.72–1.05x |
+| **Performance** | 🟢 Medium | SM2 verify/encrypt/decrypt remain ~1.8–2.0x slower than GmSSL (portable 64-bit field code vs. `mulx/adcx` assembly); SM2 sign is 0.52x, or 0.36x through a cached `Signer`. SM3 and SM4 are at 0.72–1.05x |
 | **Compliance** | 🟡 High | No third-party audit, no formal verification |
 | **API** | 🟢 Medium | Errors unified under `GmError`; allocator conventions still differ between modules (owned buffers vs. caller buffers) |
 | **Testing** | 🟢 Medium | Coverage (kcov) and valgrind jobs run in CI; no long-running fuzz campaign, no coverage threshold gate |

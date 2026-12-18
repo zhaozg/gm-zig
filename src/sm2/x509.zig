@@ -114,6 +114,9 @@ pub const Error = error{
     InvalidInput,
     /// The SM2 private key is zero or a multiple of the group order.
     IdentityElement,
+    /// The SM2 private key is `n - 1`, for which `1 + d = 0` has no inverse
+    /// and no signature exists.
+    InvalidKey,
     /// A coordinate or scalar was not in canonical form.
     NonCanonical,
     /// A public key coordinate has no square root on the curve.
@@ -1038,6 +1041,8 @@ fn signSm2(allocator: std.mem.Allocator, io: std.Io, message: []const u8, signer
     const sig = signature.sign(io, message, signer.private_key, signer.public_key, .{ .user_id = user_id }) catch |err| switch (err) {
         error.InvalidLength => return error.InvalidLength,
         error.NonCanonical => return error.NonCanonical,
+        // `d = n - 1`: a usable scalar, but it has no signing solution.
+        error.InvalidKey => return error.InvalidKey,
     };
     return sig.toDER(allocator) catch return error.OutOfMemory;
 }

@@ -318,3 +318,76 @@ test "SM2 signature with binary data" {
     const is_valid = try signature.verify(&binary_data, sig, key_pair.public_key, options);
     try testing.expect(is_valid);
 }
+
+test "SM2 signature with a digest >= n" {
+    const io = testing.io;
+    const key_pair = try kp.generateKeyPair(io);
+    const options = signature.SignatureOptions{ .hash_type = .precomputed };
+
+    // A digest is uniform over 2^256, so it can exceed the group order (about
+    // one in 2^32). GM/T 0003.2 reduces e mod n; 0xFF..FF is such a digest.
+    const digest = @as([32]u8, @splat(0xFF));
+    const Scalar = SM2.SM2.scalar.Scalar;
+    const reduced = Scalar.reduce32(digest, .big).toBytes(.big);
+    try testing.expect(!std.mem.eql(u8, &digest, &reduced));
+
+    // reduce32 is `mod n`: for a 32-byte value that is one subtraction.
+    var wide = @as([48]u8, @splat(0));
+    @memcpy(wide[16..48], &digest);
+    try testing.expectEqualSlices(u8, &reduced, &Scalar.fromBytes48(wide, .big).toBytes(.big));
+
+    // A canonical digest must come back unchanged.
+    const small = @as([32]u8, @splat(0x01));
+    try testing.expectEqualSlices(u8, &small, &Scalar.reduce32(small, .big).toBytes(.big));
+
+    // Signing accepts the out-of-range digest, and the signature checks out
+    // against it and against its reduction alike (`e` is the same scalar).
+    const sig = try signature.sign(io, &digest, key_pair.private_key, key_pair.public_key, options);
+    try testing.expect(try signature.verify(&digest, sig, key_pair.public_key, options));
+    try testing.expect(try signature.verify(&reduced, sig, key_pair.public_key, options));
+
+    // Exactly n reduces to zero.
+    var order: [32]u8 = undefined;
+    std.mem.writeInt(u256, &order, SM2.SM2.scalar.field_order, .big);
+    try testing.expect(Scalar.reduce32(order, .big).isZero());
+}
+
+test "SM2 Signer caches (1 + d)^-1" {
+    const io = testing.io;
+    const key_pair = try kp.generateKeyPair(io);
+    const options = signature.SignatureOptions{};
+
+    var signer = try signature.Signer.init(key_pair.private_key);
+
+    const message = "signed through the cached key";
+    const sig = try signer.sign(io, message, key_pair.public_key, options);
+    try testing.expect(try signature.verify(message, sig, key_pair.public_key, options));
+    try testing.expect(!try signature.verify("another message", sig, key_pair.public_key, options));
+
+    // The cached scalar is `(1 + d)^-1`, the inverse `sign` recomputes.
+    const Scalar = SM2.SM2.scalar.Scalar;
+    const one_plus_d = Scalar.one.add(signer.d);
+    try testing.expect(signer.one_plus_d_inverse.equivalent(one_plus_d.invert()));
+
+    // Precomputed-digest mode works through the signer too.
+    const digest = @as([32]u8, @splat(0x2a));
+    const precomputed = signature.SignatureOptions{ .hash_type = .precomputed };
+    const sig2 = try signer.sign(io, &digest, key_pair.public_key, precomputed);
+    try testing.expect(try signature.verify(&digest, sig2, key_pair.public_key, precomputed));
+
+    // zeroize wipes both secrets.
+    signer.zeroize();
+    try testing.expect(signer.d.isZero());
+    try testing.expect(signer.one_plus_d_inverse.isZero());
+}
+
+test "SM2 signature rejects d = n - 1" {
+    const io = testing.io;
+    const Scalar = SM2.SM2.scalar.Scalar;
+    // 1 + d = 0 mod n has no inverse: no signature exists for this key.
+    const d = Scalar.zero.sub(Scalar.one).toBytes(.big);
+    const public_key = try kp.publicKeyFromPrivateKey(d);
+
+    try testing.expectError(error.InvalidKey, signature.sign(io, "m", d, public_key, .{}));
+    try testing.expectError(error.InvalidKey, signature.Signer.init(d));
+}

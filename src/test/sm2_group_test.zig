@@ -409,3 +409,57 @@ test "SM2: Point addition verification" {
     try testing.expect(sum_affine.x.equivalent(double_affine.x));
     try testing.expect(sum_affine.y.equivalent(double_affine.y));
 }
+
+test "SM2: field and scalar inversion (Fermat addition chains)" {
+    // `Fe.invert` / `Scalar.invert` evaluate a precomputed addition chain for
+    // `x^(p-2)` / `x^(n-2)` instead of the generic divstep GCD. Check it both
+    // ways: `x * x^-1 == 1` for a spread of values, and the chain agrees with
+    // a plain square-and-multiply exponentiation.
+    const Fe = SM2.Fe;
+    const Scalar = SM2.scalar.Scalar;
+
+    var prng = std.Random.DefaultPrng.init(0x5eed_1234);
+    const rand = prng.random();
+
+    // Fixed edge cases first: 1, 2, p - 1 and n - 1.
+    try testing.expect(Fe.one.invert().equivalent(Fe.one));
+    const two = Fe.fromInt(2) catch unreachable;
+    try testing.expect(two.mul(two.invert()).equivalent(Fe.one));
+    const p_minus_one = Fe.zero.sub(Fe.one);
+    try testing.expect(p_minus_one.invert().equivalent(p_minus_one));
+    try testing.expect(p_minus_one.mul(p_minus_one.invert()).equivalent(Fe.one));
+    try testing.expect(Fe.zero.invert().isZero());
+
+    const n_minus_one = Scalar.zero.sub(Scalar.one);
+    try testing.expect(n_minus_one.mul(n_minus_one.invert()).equivalent(Scalar.one));
+    try testing.expect(Scalar.one.invert().equivalent(Scalar.one));
+    try testing.expect(Scalar.zero.invert().isZero());
+
+    // The chain result must equal `x^(p-2)` / `x^(n-2)`, the definition.
+    {
+        var bytes: [32]u8 = undefined;
+        rand.bytes(&bytes);
+        const a = Fe.fromBytes(bytes, .big) catch return error.SkipZigTest;
+        const fermat = a.pow(@Int(.unsigned, 256), Fe.field_order - 2);
+        try testing.expect(a.invert().equivalent(fermat));
+    }
+    {
+        var bytes: [32]u8 = undefined;
+        rand.bytes(&bytes);
+        const a = Scalar.fromBytes(bytes, .big) catch return error.SkipZigTest;
+        const fermat = a.pow(@Int(.unsigned, 256), SM2.scalar.field_order - 2);
+        try testing.expect(a.invert().equivalent(fermat));
+    }
+
+    var i: usize = 0;
+    while (i < 64) : (i += 1) {
+        var bytes: [32]u8 = undefined;
+        rand.bytes(&bytes);
+        if (Fe.fromBytes(bytes, .big)) |a| {
+            try testing.expect(a.mul(a.invert()).equivalent(Fe.one));
+        } else |_| {}
+        if (Scalar.fromBytes(bytes, .big)) |a| {
+            try testing.expect(a.mul(a.invert()).equivalent(Scalar.one));
+        } else |_| {}
+    }
+}

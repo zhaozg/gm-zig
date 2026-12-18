@@ -54,9 +54,10 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 | SM3 64 B / 1 KB / 64 KB / 1 MB | 0.454 µs / 3.55 µs / 212 µs / 3.46 ms |
 | SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 6.91 µs / 429 µs / 6.95 ms |
 | ZUC crypt 1 KB / 64 KB / 1 MB | 3.33 µs / 183 µs / 2.73 ms |
-| SM2 keygen / sign / verify | 21.2 µs / 53.6 µs / 137 µs |
-| SM2 digest (small message) | 16.6 µs |
-| SM2 encrypt / decrypt (small) | 160 µs / 123 µs |
+| SM2 keygen / sign / verify | 21.1 µs / 44.5 µs / 122 µs |
+| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 30.2 µs |
+| SM2 digest (small message) | 10.3 µs |
+| SM2 encrypt / decrypt (small) | 146 µs / 117 µs |
 | SM9 pairing | 2.08 ms |
 | SM9 key extract | 0.049 ms |
 | SM9 sign / verify | 4.01 ms / 6.25 ms |
@@ -96,32 +97,40 @@ same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 21.2 µs | 2.7x |
-| sign | 85.0 µs | 53.6 µs | 0.63x |
-| verify | 66.9 µs | 137 µs | 2.0x |
-| encrypt (32 B) | 72.4 µs | 160 µs | 2.2x |
-| decrypt (32 B) | 60.3 µs | 123 µs | 2.0x |
+| key generation | 7.86 µs | 21.1 µs | 2.7x |
+| sign | 85.0 µs | 44.5 µs | **0.52x** |
+| sign through a `Signer` | 85.0 µs | 30.2 µs | **0.36x** |
+| verify | 66.9 µs | 122 µs | 1.8x |
+| encrypt (32 B) | 72.4 µs | 146 µs | 2.0x |
+| decrypt (32 B) | 60.3 µs | 117 µs | 1.9x |
 
 Both sides sign and verify a precomputed 32-byte digest: the GmSSL harness
 calls `sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`, and gm-zig's
 benchmarks use `.precomputed`, so the sign/verify rows compare like for like.
 The SM3 step that turns a message into that digest — `Z_A`, then
 `e = SM3(Z_A || M)` — has its own benchmarks (`SM2 digest sml` / `SM2 digest
-med`): 16.6 µs, of which ~15 µs is the field inversion that normalises the
-public key rather than the hashing itself. A caller signing the message
-directly pays sign + digest (70 µs) and verify + digest (154 µs). The remaining
+med`): 10.3 µs, of which ~9.7 µs is the field inversion that normalises the
+public key rather than the hashing itself (the hashing is 0.9 µs for `Z_A`
+plus 0.2 µs for `e`; a public key that is already affine, as one parsed from
+SEC1 or a certificate is, skips the inversion). A caller signing the message
+directly pays sign + digest (55 µs) and verify + digest (132 µs). The remaining
 verify/encrypt/decrypt gap is the field arithmetic: GmSSL uses
 `mulx`/`adcx`/`adox` assembly, while `src/sm2/sm2_64.zig` is generated portable
 64-bit code. SM2 key generation in gm-zig is dominated by the system CSPRNG
 (~18 µs of the 21 µs); the curve operation itself (the fixed-base comb) is
 2.0 µs.
 
+One caveat on the verify row: `SM2 verify sml` and `SM2 verify med` do
+identical work (the digest is precomputed), yet differ by up to ~10% between
+runs — that spread is this machine's noise floor, and the same applies to
+`SM2 dec small`/`dec med`.
+
 ### Why sign is faster than verify here — and not in the reference columns
 
 The algorithm makes signing the cheaper direction: `sign` is one scalar
 multiplication (`kG`) plus a mod-n inverse, `verify` is `sG + tP` — two scalar
-multiplications and an addition. gm-zig follows that ordering (53.6 µs vs
-137 µs). The three reference columns do not: all three compute the
+multiplications and an addition. gm-zig follows that ordering (44.5 µs vs
+122 µs). The three reference columns do not: all three compute the
 `(1+d)^-1` inversion and draw the CSPRNG nonce inside the timed sign, and that
 fixed cost exceeds verify's extra curve work. Measured in a C program linked
 against the same GmSSL build on this machine, `sm2_do_sign` is 82.8 µs, of
@@ -129,8 +138,8 @@ which 73.8 µs is the `(1+d)^-1 mod n` inversion
 (`sm2_z256_modn_mont_inv`, a Fermat exponentiation to `n-2` in Montgomery
 form); `kG` is 7.1 µs and `sG + tP + get_xy` is 62.2 µs (`sm2_do_verify`
 64.7 µs). So GmSSL's sign is not slow at the curve, it is slow at one scalar
-inversion — the same step that costs gm-zig 16.2 µs (binary extended Euclid).
-Tongsuo's `sm2_sign` does the same two steps per signature
+inversion — the same step that costs gm-zig 11.8 µs (Fermat addition chain,
+see below). Tongsuo's `sm2_sign` does the same two steps per signature
 (`ossl_ec_group_do_inverse_ord` and `BN_priv_rand_range_ex`).
 
 Cost breakdown of gm-zig's own two paths (ReleaseFast, best of 3 runs of 3000):
@@ -138,19 +147,61 @@ Cost breakdown of gm-zig's own two paths (ReleaseFast, best of 3 runs of 3000):
 | step | sign | verify |
 |---|---:|---:|
 | CSPRNG nonce `k` | 0.4 µs | — |
-| `kG` / `sG` (fixed-base comb, no doublings) | 21.7 µs | 21.2 µs |
-| `tP` (5-bit wNAF, variable base) | — | 100.2 µs |
-| `affineCoordinates` (field inversion) | 14.2 µs | ~15 µs |
-| `(1+d)^-1` mod n | 16.2 µs | — |
+| `kG` / `sG` (fixed-base comb, no doublings) | 20.3 µs | 17.9 µs |
+| `tP` (5-bit wNAF, variable base) | — | 93.7 µs |
+| `affineCoordinates` (field inversion) | 9.1 µs | ~9 µs |
+| `(1+d)^-1` mod n | 11.8 µs | — |
 | scalar mul/add | 0.1 µs | — |
-| **measured `sign` / `verify`** | **53.5 µs** | **137 µs** |
+| **measured `sign` / `verify`** | **41.0 µs** | **125 µs** |
 
-Verify is 2.6x sign rather than the textbook 2x because only the generator gets
-a comb: `kG` and `sG` are one table walk each, while `t·P` needs the
-256-doubling wNAF chain. Sign's two inversions (30 µs together) are 57% of its
-time, and its field inversion (fiat `divstep`, 741 constant-time rounds, 14.2 µs)
-is 2.5x GmSSL's 5.6 µs for the same operation — the clearest remaining win on
-the sign path.
+Verify is 2.7–3x sign rather than the textbook 2x because only the generator
+gets a comb: `kG` and `sG` are one table walk each, while `t·P` needs the
+256-doubling wNAF chain. Sign's inversions are ~21 µs of its 41 µs — and the
+bigger of the two, `(1+d)^-1`, does not depend on the message at all, which is
+what `Signer` caches. What is left of the sign/verify gap against GmSSL is the
+field arithmetic: a field inversion costs 9.7 µs here against 5.6 µs in
+`sm2_z256.c` (`mulx`/`adcx`/`adox` assembly versus the portable fiat code).
+
+### SM2: Fermat addition chains, and a cached `(1 + d)^-1`
+
+`common.Field.invert` was the fiat `divstep` binary GCD: 741 constant-time
+rounds per inversion, 15.2 µs for a 256-bit modulus. A field can now carry a
+Fermat addition chain instead (`FieldParams.inversion_chain`, evaluated by
+`Field.invertChain`): `a^(m-2)` is a fixed sequence of squarings and
+multiplications, so it is constant time as well, but every step is a plain
+Montgomery square or multiply instead of a divstep round.
+
+| inversion | chain | squarings + multiplies | before | after | speed-up |
+|---|---|---:|---:|---:|---:|
+| `Fp` (`p - 2`, dense in one bits) | all-ones windows, up to 16 bits | 255 + 29 | 15.2 µs | 9.7 µs | **1.6x** |
+| `n` (`n - 2`, random-looking below bit 128) | all-ones windows, up to 11 bits | 255 + 53 | 15.1 µs | 11.8 µs | **1.3x** |
+
+`scripts/gen_invert_chain.py` generates the tables: it splits `m - 2` into
+windows under a cost model of the measured square (27 ns) and multiply (38 ns)
+times, building the window table cheaply (one square and one multiply per
+all-ones width), and checks in exact arithmetic that the chain multiplies out
+to `m - 2` before printing it. The 256 squarings are the floor — one per
+exponent bit — so the remaining headroom is a handful of multiplications; the
+generic `divstep` path is kept for fields without a table (SM9's fields).
+
+`sign` also solved for `(1 + d)^-1 mod n` inside the nonce-retry loop, i.e.
+once per signature attempt, although `d` does not change between retries or
+between messages. It is hoisted out of the loop, and `signature.Signer`
+(`Signer.init(private_key)`, `signer.sign(...)`, `signer.deinit()`) keeps it
+for keys that sign more than once:
+
+| Operation | before | after | with a `Signer` |
+|---|---:|---:|---:|
+| sign (precomputed digest) | 53.6 µs | 44.5 µs | **30.2 µs** |
+| verify (precomputed digest) | 136.5 µs | 122 µs | — |
+| digest (small message) | 16.6 µs | 10.3 µs | — |
+| encrypt / decrypt (32 B) | 160 / 123 µs | 146 / 117 µs | — |
+
+`Signer.init` costs one inversion (11.8 µs), so it pays for itself from the
+second signature on. `signature.sign` keeps its signature and behaviour, and
+now reduces the digest mod `n` (a hash exceeds `n` about once in 2^32; signing
+such a digest used to retry the nonce forever, verifying it returned `false`),
+and rejects `d = n - 1`, where `1 + d = 0` has no inverse (it used to loop).
 
 ## Comparison with Tongsuo 8.5.0 (OpenSSL 3.5.4) and Bouncy Castle 1.67
 
@@ -230,10 +281,12 @@ products instead of 512).
 `affineCoordinates` now skips the inversion when `z == 1`; the constant-time
 window table and the public wNAF table are kept in Jacobian coordinates,
 because normalising them costs a 15 µs field inversion — more than the extra
-multiplications the un-normalised additions cost; the doubling computes
-`3(X-Z²)(X+Z²)` with additions; and `KeyPair` stores the public key in affine
-form once, so the `Z_A` user hash of every later sign/verify needs no
-inversion.
+multiplications the un-normalised additions cost; and the doubling computes
+`3(X-Z²)(X+Z²)` with additions. (`affineCoordinates` also returns at once for a
+point whose `z` is one, so a public key parsed from SEC1 or a certificate —
+which is affine — costs the `Z_A` user hash no inversion. The `KeyPair` of
+`generate`/`fromPrivateKey` is still Jacobian and does pay one inversion per
+`Z_A`.)
 
 | Operation | before | after | speed-up |
 |---|---:|---:|---:|

@@ -198,6 +198,11 @@ const matches = try cert.verifyHostName("api.example.test"); // true
 - **`verify` returns `bool`, not an error** for a bad signature/tag. It only
   errors on malformed input. `sm4.SM4_GCM.decrypt` and `zuc.ZUC.verifyMAC`
   behave the same way.
+- **A key that signs repeatedly should keep a `Signer`.** `signature.sign`
+  computes `(1 + d)^-1 mod n` on every call (one scalar inversion);
+  `signature.Signer.init(private_key)` caches it and `signer.deinit()` wipes
+  it, which saves ~10 µs of every signature after the first. See
+  [performance.md](performance.md) for the measurement.
 - **Wipe what you own.** `zeroize()` on `KeyPair` and any key you hold;
   `secure.zero(buf)` before freeing a buffer that held plaintext or a shared
   secret. `Ciphertext.deinit`, `KeyExchangeResult.deinit` and `Ciphertext`

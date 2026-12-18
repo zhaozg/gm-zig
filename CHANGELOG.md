@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SM2 field/scalar inversion: Fermat addition chains instead of `divstep`.**
+  `common.Field.invert` ran the fiat binary GCD: 741 constant-time `divstep`
+  rounds, 15.2 µs for a 256-bit modulus. `FieldParams.inversion_chain` now lets
+  a field carry a chain for `a^(m-2)` — the same constant-time shape, but each
+  step is a Montgomery square or multiply — and both SM2 fields have one
+  (`scripts/gen_invert_chain.py` generates the tables from the modulus).
+  `Fp`: 255 squarings + 29 multiplications, 15.2 → 9.7 µs (1.6x); scalar field
+  `n`: 255 + 53, 15.1 → 11.8 µs (1.3x). The generic `divstep` path stays for
+  fields without a table (SM9). Sign 53.6 → 44.5 µs, verify 137 → 122 µs
+  (ReleaseFast, precomputed digest), and every operation that normalises a
+  point benefits.
+- **`sm2.signature.Signer`: cached `(1 + d)^-1 mod n`.** `sign` computed that
+  inversion inside the nonce-retry loop, once per attempt and once per
+  message, although `d` never changes. It is hoisted out of the loop, and
+  `Signer.init(private_key)` / `signer.sign(...)` / `signer.deinit()` (or
+  `zeroize()`) keep it across signatures: 53.6 → 30.2 µs per signature after
+  the first, the `init` costing one inversion (11.8 µs). `sign` keeps its
+  signature and its behaviour. New benchmark row `SM2 sign cache`.
 - **Benchmarks: SM2 sign/verify now time a precomputed digest.** `SM2 sign
   small`, `SM2 sign med`, `SM2 verify sml` and `SM2 verify med` pass a 32-byte
   digest with `.precomputed`, the same quantity the GmSSL harness measures
@@ -23,12 +41,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `docs/performance.md` and `BenchLog.txt` refreshed from the new run; the
   SM2 comparison with GmSSL, Tongsuo and Bouncy Castle now states which side
   hashes the message, and a new subsection breaks gm-zig's own sign
-  (53.5 µs) and verify (137 µs) into their steps, showing why the three
+  (41 µs) and verify (125 µs) into their steps, showing why the three
   reference columns have the opposite ordering (their timed sign pays for the
   `(1+d)^-1` inversion — 73.8 µs of GmSSL's 82.8 µs — and the CSPRNG nonce).
+  The Phase 4 note claiming `KeyPair` stores its public key in affine form is
+  corrected: only a key parsed from SEC1/a certificate is affine, the
+  generated one is Jacobian and its `Z_A` pays one inversion.
 
 ### Fixed
 
+- **SM2 signature with a digest `>= n`.** A digest is uniform over 2^256 and
+  is not always a canonical scalar (`>= n`, about one in 2^32). `sign` treated
+  that as a bad nonce and retried forever, and `verify` returned `false` for a
+  valid signature. GM/T 0003.2 computes `r = (e + x1) mod n`, so the digest is
+  now reduced mod `n` (`sm2.scalar.Scalar.reduce32`), as GmSSL does.
+- **SM2 signatures for `d = n - 1`.** `1 + d = 0 mod n` has no inverse, so no
+  signature exists; `sign` looped on `s = 0` forever. Both `sign` and
+  `Signer.init` now return `error.InvalidKey` (added to `SignError` and to
+  `x509.Error` for the certificate/CSR builders).
 - **CI, `scripts/security_lint.sh`**: the "randomness goes through
   `src/random.zig`" check reported a false positive on the Linux runner for a
   file that does import it. `code_lines | grep -q` lets `grep` exit on the

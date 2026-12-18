@@ -115,6 +115,21 @@ pub fn benchSm2SignMedium(allocator: std.mem.Allocator) void {
     _ = allocator;
 }
 
+var signer_cache: ?sm2.signature.Signer = null;
+
+fn signer() *sm2.signature.Signer {
+    if (signer_cache == null) signer_cache = sm2.signature.Signer.init(key().private_key) catch unreachable;
+    return &signer_cache.?;
+}
+
+/// SM2 signature benchmark through a `Signer`, which caches `(1 + d)^-1 mod n`
+/// instead of inverting it per signature; precomputed digest of the small
+/// message, so the difference to `SM2 sign small` is exactly that inversion.
+pub fn benchSm2SignCached(allocator: std.mem.Allocator) void {
+    _ = signer().sign(getIo(), digestSmall(), key().public_key, digest_options) catch return;
+    _ = allocator;
+}
+
 /// SM2 verification benchmark, precomputed digest of the small message
 pub fn benchSm2VerifySmall(allocator: std.mem.Allocator) void {
     _ = sm2.signature.verify(digestSmall(), signatureSmall().*, key().public_key, digest_options) catch false;
