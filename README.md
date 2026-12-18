@@ -151,34 +151,51 @@ pub fn main(init: std.process.Init) !void {
 ### Building and Testing
 
 ```bash
-# Build the library
+# Build the library and the demo CLI (zig-out/bin/gm)
 zig build
 
-# Run all tests
-zig build test
+# Run all tests (integration + property + fuzz corpus + SM9 perf guards)
+zig build test --summary all
 
 # Run the demo application
 zig build run
 
-# Run performance benchmarks
+# Generate the HTML API documentation (zig-out/docs/api/index.html)
+zig build docs
+
+# Benchmarks: build, then pass arguments to the installed binary
 zig build bench
-
-# Run specific benchmark groups (e.g., SM3 only)
-zig build bench -- --filter SM3
-
-# List all available benchmarks
-zig build bench -- --list
-
-# List benchmarks matching a filter
-zig build bench -- --list --filter ZUC
+./zig-out/bin/bench --list
+./zig-out/bin/bench --filter SM3
+./zig-out/bin/bench --json > bench.json     # machine-readable, for perf_check.py
 ```
 
-> **Note:** The `bench` binary supports the following command-line options:
-> - `-f, --filter <pattern>` - Run only benchmarks whose name contains the given pattern
-> - `-l, --list` - List all available benchmarks (optionally filtered)
-> - `-h, --help` - Show help message
->
-> Run the installed benchmark binary directly when passing arguments: `./zig-out/bin/bench --list`. The build system does not forward `--` arguments to the benchmark step.
+> **Note:** the build system does not forward `--` arguments to the benchmark
+> step, so filters are passed to `./zig-out/bin/bench` directly. Options:
+> `-f, --filter <pattern>`, `-l, --list`, `--json`, `-h, --help`.
+
+Additional build steps:
+
+```bash
+zig build docs        # HTML API docs (Zig autodoc)
+zig build test-bin    # install the test binary as zig-out/bin/gm-tests
+zig build coverage    # run the suite under kcov -> coverage-out/ (needs kcov)
+zig build valgrind    # allocator-heavy tests under valgrind (Linux)
+zig build fuzz        # build the -ffuzz instrumented test binary
+zig build -Dtarget=wasm32-freestanding   # WASM exports (src/wasm.zig)
+zig build -Dtarget=wasm32-wasi           # WASI build
+```
+
+Static checks (all run in CI):
+
+```bash
+zig fmt --check build.zig src
+bash scripts/check_version.sh      # build.zig.zon / src/version.zig / CHANGELOG.md
+bash scripts/ct_lint.sh            # constant-time invariants
+bash scripts/security_lint.sh      # RNG choke point, no debug output, wipe helpers
+python3 scripts/doc_lint.py        # every public declaration documented
+python3 scripts/perf_check.py --current bench.json --baseline bench-baseline.json
+```
 
 ## 📚 API Documentation
 
@@ -367,15 +384,28 @@ We welcome contributions to GM-Zig! Here's how you can help:
 ### Testing
 
 ```bash
-# Run all tests
-zig build test
-
-# Run specific test module
-zig test src/test/sm2_signature_test.zig
-
-# Run with coverage (if available)
+# Everything (integration + property + fuzz corpus + SM9 perf guards)
 zig build test --summary all
+
+# One file directly (it has to be its own test binary)
+zig test src/leak_check.zig
+
+# Line coverage (needs kcov) / leak check (Linux, needs valgrind)
+zig build coverage
+zig build valgrind
+
+# Fuzz-instrumented test binary (std.testing.fuzz harnesses)
+zig build fuzz
 ```
+
+Test layout: `src/test/*_test.zig` holds the vector and API tests,
+`property_test.zig` the fixed-seed property tests, `fuzz_test.zig` the
+`std.testing.fuzz` harnesses (the embedded corpus runs in every `zig build
+test`), `sm9_perf_test.zig` the SM9 timeout guards, `doc_examples_test.zig` the
+code samples from the module doc comments, and `src/leak_check.zig` the
+allocator-heavy paths used by the valgrind step. See
+[docs/architecture.md](docs/architecture.md) and
+[docs/quickstart.md](docs/quickstart.md).
 
 ### Pull Request Process
 

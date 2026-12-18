@@ -36,7 +36,8 @@ src/
 ├── wasm.zig            # freestanding WASM exports (no OS, no threads)
 ├── wasmRng.zig         # JS-seeded generator used by the WASM build
 ├── bench.zig, bench/   # zBench benchmark suite (`bench`)
-└── test/               # integration, property, fuzz and security tests
+├── leak_check.zig      # allocator-heavy paths for `zig build valgrind`
+└── test/               # integration, property, fuzz, perf-guard and doc tests
 ```
 
 ### Layering
@@ -142,6 +143,7 @@ over the ciphertext, compared with `secure.constantTimeEqual`.
 | `zig build` | build `gm` (or `gm.wasm` for WASM targets) into `zig-out/bin` |
 | `zig build test` | run the integration suite (`src/test.zig`) and the library-root tests |
 | `zig build test-bin` | install the test executable as `zig-out/bin/gm-tests` (for valgrind/kcov) |
+| `zig build fuzz` | build the `-ffuzz`-instrumented test binary (`zig-out/bin/gm-tests-fuzz`) |
 | `zig build docs` | Zig autodoc HTML for the `gmlib` module into `zig-out/docs/api` |
 | `zig build coverage` | run the tests under kcov into `coverage-out/` (needs `kcov`) |
 | `zig build valgrind` | run the allocator-heavy tests under valgrind (Linux) |
