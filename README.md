@@ -14,11 +14,15 @@ An implementation of the Chinese National Cryptographic Standards (GM/T) algorit
 This is a work-in-progress implementation intended for study, prototyping, and integration work. It has not been independently audited and is not production-ready.
 
 - **ZUC, SM2, SM3, SM4, SM9**: Implemented and covered by the test suite. The SM9 tests include GM/T 0044-2016 known-answer and compliance cases.
-- **Tests**: `zig build test` currently passes on Zig 0.17.1 (268 tests in this checkout). Passing tests do not imply complete standards conformance or security.
+- **Tests**: `zig build test` currently passes on Zig 0.17.1 (310 tests in this checkout). Passing tests do not imply complete standards conformance or security.
 - **Standards**: The code follows the GM/T specifications where implemented, but no third-party conformance or security certification has been performed.
 - **Performance**: See [docs/performance.md](docs/performance.md) for the current ReleaseFast SM9 measurements.
 - **ZUC modes**: See [docs/zuc.md](docs/zuc.md) for ZUC-128/256, EEA3, and EIA3 usage.
-- **Known gaps**: See [ROADMAP.md](ROADMAP.md) for open security hardening, constant-time verification, fuzzing, and API cleanup work. Current security properties and limitations are summarized in [docs/security.md](docs/security.md).
+- **Security properties**: [docs/security.md](docs/security.md) — what is wiped, what is constant-time, what is not.
+- **Getting started**: [docs/quickstart.md](docs/quickstart.md) — a five-minute tour with compilable examples.
+- **Architecture / standards / interop**: [docs/architecture.md](docs/architecture.md), [docs/standards.md](docs/standards.md), [docs/interop.md](docs/interop.md).
+- **Releases**: [CHANGELOG.md](CHANGELOG.md) and [RELEASE.md](RELEASE.md).
+- **Known gaps**: See [ROADMAP.md](ROADMAP.md) for the open work.
 
 Do not use this library to protect production secrets without an independent security review.
 
@@ -26,7 +30,7 @@ Do not use this library to protect production secrets without an independent sec
 
 GM-Zig is an implementation of the Guomi (国密) cryptographic algorithms specified in the Chinese National Standards. This library provides implementations of SM2, SM3, SM4, SM9, and ZUC algorithms based on their respective standards.
 
-The code uses Zig's compile-time checks and, in some paths, constant-time comparison and selection helpers. Those properties are not systematically verified across the library; see [ROADMAP.md](ROADMAP.md).
+The code uses Zig's compile-time checks and, in authentication paths, constant-time comparison and selection helpers. Those invariants are checked in CI by `scripts/ct_lint.sh` and `test "Constant-time properties"`; the remaining branches that may depend on data values are listed in [docs/security.md](docs/security.md).
 
 ## ✨ Features
 
@@ -100,91 +104,47 @@ Add to your `build.zig.zon`:
 
 ### Basic Usage
 
-#### SM2, SM3, SM4 Usage
+A full, runnable tour (SM2/SM3/SM4/SM9/ZUC) is in
+[docs/quickstart.md](docs/quickstart.md). The essentials:
 
 ```zig
 const std = @import("std");
 const gmlib = @import("gmlib");
 
-pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;          // used for randomness (nonces, key generation)
+    const allocator = init.gpa;
 
-    // SM3 Hash Example
-    const message = "Hello, GM-Zig!";
-    const hash = gmlib.sm3.hash(message);
-    std.debug.print("SM3 Hash: {x}\n", .{std.fmt.fmtSliceHexLower(&hash)});
+    // SM3
+    const digest = gmlib.sm3.hash("Hello, GM-Zig!");
 
-    // SM2 Digital Signature Example
-    const key_pair = gmlib.sm2.signature.generateKeyPair();
-    const signature = try gmlib.sm2.signature.sign(
-        message,
-        key_pair.private_key,
-        key_pair.public_key,
-        .{ .user_id = "user@example.com", .hash_type = .sm3 }
-    );
+    // SM4-GCM (AEAD): 12-byte nonce, 16-byte tag, returns false on a bad tag
+    const key = @as([16]u8, @splat(0x01));
+    const nonce = @as([12]u8, @splat(0));
+    const gcm = gmlib.sm4.SM4_GCM.init(&key);
+    var sealed: [5]u8 = undefined;
+    var tag: [16]u8 = undefined;
+    var opened: [5]u8 = undefined;
+    gcm.encrypt(&nonce, "hello", "", &sealed, &tag);
+    const ok_gcm = gcm.decrypt(&nonce, &sealed, "", &tag, &opened);
 
-    const is_valid = try gmlib.sm2.signature.verify(
-        message,
-        signature,
-        key_pair.public_key,
-        .{ .user_id = "user@example.com", .hash_type = .sm3 }
-    );
-    std.debug.print("Signature valid: {}\n", .{is_valid});
+    // SM2: key pair + signature
+    var key_pair = try gmlib.sm2.KeyPair.generate(io);
+    defer key_pair.zeroize();
+    const options = gmlib.sm2.signature.SignatureOptions{};
+    const sig = try gmlib.sm2.signature.sign(io, "hello", key_pair.private_key, key_pair.public_key, options);
+    const ok_sig = try gmlib.sm2.signature.verify("hello", sig, key_pair.public_key, options);
 
-    // SM4 Block Cipher Example
-    const key = [_]u8{
-        0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
-        0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10
-    };
-    const ctx = gmlib.sm4.SM4.init(&key);
+    // SM2: public-key encryption (C1C2C3 by default, .c1c3c2 for the other order)
+    const ct = try gmlib.sm2.encryption.encrypt(io, allocator, "hello", key_pair.public_key, .c1c3c2);
+    defer ct.deinit(allocator);
+    const pt = try gmlib.sm2.encryption.decrypt(allocator, ct, key_pair.private_key);
+    defer {
+        gmlib.secure.zero(pt);
+        allocator.free(pt);
+    }
 
-    const plaintext = [_]u8{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF} ** 2;
-    var ciphertext: [16]u8 = undefined;
-    ctx.encryptBlock(&plaintext, &ciphertext);
-    std.debug.print("SM4 encrypted: {x}\n", .{std.fmt.fmtSliceHexLower(&ciphertext)});
-}
-```
-
-#### SM9 Usage
-
-```zig
-const std = @import("std");
-const sm9 = @import("gmlib").sm9;
-const bn = sm9.bn;
-
-pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
-
-    const sign_master = sm9.standard.signMaster(1);
-    const encrypt_master = sm9.standard.encryptMaster(2);
-
-    const alice_id = "alice@example.com";
-    const bob_id = "bob@example.com";
-    const message = "SM9 standard message";
-
-    const alice_sign_key = try sm9.standard.signUserKey(allocator, sign_master, alice_id);
-    const bob_encrypt_key = try sm9.standard.encryptUserKey(allocator, encrypt_master, bob_id);
-
-    const nonce: bn.Fp = 0x123456789abcdef;
-    const signature = try sm9.standard.sign(
-        allocator, message, alice_sign_key, sign_master.public_key, nonce,
-    );
-    const ok = try sm9.standard.verify(
-        allocator, message, signature, alice_id, sign_master.public_key,
-    );
-
-    const ciphertext = try sm9.standard.encrypt(
-        allocator, message, bob_id, encrypt_master.public_key, nonce,
-    );
-    defer allocator.free(ciphertext.C2);
-    const plaintext = try sm9.standard.decrypt(
-        allocator, ciphertext, bob_id, bob_encrypt_key,
-    );
-    defer allocator.free(plaintext);
+    std.debug.print("sm3={x} sm4-gcm={} sm2-sig={} pt={s}\n", .{ digest, ok_gcm, ok_sig, pt });
 }
 ```
 
@@ -222,189 +182,161 @@ zig build bench -- --list --filter ZUC
 
 ## 📚 API Documentation
 
+Generated HTML documentation for the whole `gmlib` module:
+
+```bash
+zig build docs        # -> zig-out/docs/api/index.html
+```
+
+Every public declaration carries a doc comment (`python3 scripts/doc_lint.py`
+fails the build if one goes missing), and the code samples in the module doc
+comments are compiled and run as tests (`src/test/doc_examples_test.zig`).
+
 ### SM2 Digital Signature
 
 ```zig
-const gmlib = @import("gmlib");
+const io = init.io; // std.process.Init.io
 
-// Generate key pair
-const key_pair = gmlib.sm2.signature.generateKeyPair();
+// Generate a key pair
+var key_pair = try gmlib.sm2.KeyPair.generate(io);
+defer key_pair.zeroize();
 
-// Configure signature options
-const options = gmlib.sm2.signature.SignatureOptions{
-    .user_id = "alice@example.com",
-    .hash_type = .sm3,
-};
+// Options: default user ID is "1234567812345678"; `.precomputed` signs a 32-byte hash
+const options = gmlib.sm2.signature.SignatureOptions{ .user_id = "alice@example.com", .hash_type = .sm3 };
 
-// Sign a message
-const message = "Important message";
-const signature = try gmlib.sm2.signature.sign(
-    message,
-    key_pair.private_key,
-    key_pair.public_key,
-    options
-);
+const sig = try gmlib.sm2.signature.sign(io, "Important message", key_pair.private_key, key_pair.public_key, options);
+const is_valid = try gmlib.sm2.signature.verify("Important message", sig, key_pair.public_key, options);
 
-// Verify signature
-const is_valid = try gmlib.sm2.signature.verify(
-    message,
-    signature,
-    key_pair.public_key,
-    options
-);
-
-// DER encoding
-const der_bytes = try signature.toDER(allocator);
-defer allocator.free(der_bytes);
-const sig_from_der = try gmlib.sm2.signature.Signature.fromDER(der_bytes);
+// Raw encoding is R || S (64 bytes); DER is available through sm2.utils
+const raw = sig.toBytes();
+const der = try gmlib.sm2.utils.encodeSignatureDER(allocator, sig.r, sig.s);
+defer allocator.free(der);
+const decoded = try gmlib.sm2.utils.decodeSignatureDER(der); // .{ .r, .s }
 ```
 
 ### SM2 Key Exchange
 
 ```zig
-// Initialize participants
-var alice_ctx = gmlib.sm2.key_exchange.KeyExchangeContext.init(
-    .initiator,
-    alice_private_key,
-    alice_public_key,
-    "alice@company.com"
+var alice_ctx = try gmlib.sm2.key_exchange.KeyExchangeContext.init(
+    io, .initiator, alice.private_key, alice.public_key, "alice@company.com",
 );
+defer alice_ctx.deinit();
 
-var bob_ctx = gmlib.sm2.key_exchange.KeyExchangeContext.init(
-    .responder,
-    bob_private_key,
-    bob_public_key,
-    "bob@company.com"
+var bob_ctx = try gmlib.sm2.key_exchange.KeyExchangeContext.init(
+    io, .responder, bob.private_key, bob.public_key, "bob@company.com",
 );
+defer bob_ctx.deinit();
 
-// Perform key exchange
 const alice_result = try gmlib.sm2.key_exchange.keyExchangeInitiator(
     allocator,
     &alice_ctx,
-    bob_public_key,
-    bob_ctx.ephemeral_public,
+    bob.public_key,
+    bob_ctx.ephemeral_public, // ra / rb come from the peer's context
     "bob@company.com",
-    32, // key length
-    true // with confirmation
+    32,   // key length
+    true, // with key confirmation
 );
 defer alice_result.deinit(allocator);
 
 const bob_result = try gmlib.sm2.key_exchange.keyExchangeResponder(
     allocator,
     &bob_ctx,
-    alice_public_key,
+    alice.public_key,
     alice_ctx.ephemeral_public,
     "alice@company.com",
-    32, // key length
-    true // with confirmation
+    32,
+    true,
 );
 defer bob_result.deinit(allocator);
 
-// Shared keys should match
-assert(std.mem.eql(u8, alice_result.shared_key, bob_result.shared_key));
+// Both sides derive the same key
+std.debug.assert(std.mem.eql(u8, alice_result.shared_key, bob_result.shared_key));
 ```
 
 ### SM2 Encryption
 
 ```zig
-// Generate keys
-const private_key = gmlib.sm2.SM2.scalar.random(.big);
-const public_key = try gmlib.sm2.encryption.publicKeyFromPrivateKey(private_key);
+// Keys (io is only needed to draw the ephemeral nonce)
+var key_pair = try gmlib.sm2.KeyPair.generate(io);
+defer key_pair.zeroize();
 
-// Encrypt message
-const message = "Confidential data";
-const ciphertext = try gmlib.sm2.encryption.encrypt(
-    allocator,
-    message,
-    public_key,
-    .c1c3c2 // ciphertext format
-);
+// Encrypt: C1C2C3 (GM/T 0003.4 order) or .c1c3c2
+const ciphertext = try gmlib.sm2.encryption.encrypt(io, allocator, "Confidential data", key_pair.public_key, .c1c2c3);
 defer ciphertext.deinit(allocator);
 
-// Decrypt message
-const decrypted = try gmlib.sm2.encryption.decrypt(
-    allocator,
-    ciphertext,
-    private_key
-);
-defer allocator.free(decrypted);
-
-assert(std.mem.eql(u8, message, decrypted));
+// Decrypt (returns error.InvalidMac if C3 does not match)
+const decrypted = try gmlib.sm2.encryption.decrypt(allocator, ciphertext, key_pair.private_key);
+defer {
+    gmlib.secure.zero(decrypted);
+    allocator.free(decrypted);
+}
 ```
 
 ### SM3 Hash Function
 
 ```zig
-// Simple hash using convenience function
-const message = "Hello, World!";
-const hash = gmlib.sm3.hash(message);
-std.debug.print("Hash: {x}\n", .{std.fmt.fmtSliceHexLower(&hash)});
+const hash = gmlib.sm3.hash("Hello, World!");
 
-// Streaming hash with direct SM3 struct
+// Streaming
 var hasher = gmlib.sm3.SM3.init(.{});
 hasher.update("Hello, ");
 hasher.update("World!");
-var stream_hash: [32]u8 = undefined;
-hasher.final(&stream_hash);
+const stream_hash = hasher.finalResult();
+std.debug.assert(std.mem.eql(u8, &hash, &stream_hash));
 
-assert(std.mem.eql(u8, &hash, &stream_hash));
-
-// Hash with options
-var hash_with_options: [32]u8 = undefined;
-gmlib.sm3.SM3.hash(message, &hash_with_options, .{});
+// With options / HMAC
+var out: [32]u8 = undefined;
+gmlib.sm3.SM3.hash("Hello, World!", &out, .{});
+const mac = gmlib.sm3.hmac("key", "message");
 ```
 
 ### SM4 Block Cipher
 
 ```zig
-const key = [_]u8{
-    0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF,
-    0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10
-};
+const key = @as([16]u8, @splat(0x01));
 
-// ECB mode - Electronic Codebook Mode
+// ECB (16-byte aligned)
 const ecb = gmlib.sm4.SM4_ECB.init(&key);
-const plaintext = [_]u8{ /* 32 bytes */ };
+const plaintext = @as([32]u8, @splat(0x42));
 var ciphertext: [32]u8 = undefined;
-ecb.encrypt(&plaintext, &ciphertext);
 var decrypted: [32]u8 = undefined;
+ecb.encrypt(&plaintext, &ciphertext);
 ecb.decrypt(&ciphertext, &decrypted);
 
-// CBC mode - Cipher Block Chaining Mode
-const iv = [_]u8{0} ** 16;
+// CBC (16-byte aligned, stateful IV)
+const iv = @as([16]u8, @splat(0));
 var cbc = gmlib.sm4.SM4_CBC.init(&key, &iv);
 cbc.encrypt(&plaintext, &ciphertext);
-cbc = gmlib.sm4.SM4_CBC.init(&key, &iv); // Reset IV
+cbc = gmlib.sm4.SM4_CBC.init(&key, &iv); // reset the IV to decrypt
 cbc.decrypt(&ciphertext, &decrypted);
 
-// CTR mode - Counter Mode (supports any length)
-const nonce = [_]u8{0} ** 16;
-var ctr = gmlib.sm4.SM4_CTR.init(&key, &nonce);
-const data = "Any length message"; // No padding required
+// CTR (any length, no padding)
+var ctr = gmlib.sm4.SM4_CTR.init(&key, &iv);
+const data = "Any length message";
 var encrypted: [data.len]u8 = undefined;
-ctr.encrypt(data, &encrypted);
-ctr = gmlib.sm4.SM4_CTR.init(&key, &nonce); // Reset counter
 var decrypted_data: [data.len]u8 = undefined;
+ctr.encrypt(data, &encrypted);
+ctr = gmlib.sm4.SM4_CTR.init(&key, &iv); // reset the counter
 ctr.decrypt(&encrypted, &decrypted_data);
 
-// GCM mode - Galois/Counter Mode (authenticated encryption)
+// GCM (AEAD: 12-byte nonce, 16-byte tag, returns false on tag mismatch)
 const gcm = gmlib.sm4.SM4_GCM.init(&key);
-const nonce_gcm = [_]u8{0} ** 12;
-const additional_data = [_]u8{0xDE, 0xAD, 0xBE, 0xEF};
+const nonce = @as([12]u8, @splat(0));
+const aad = [_]u8{ 0xDE, 0xAD, 0xBE, 0xEF };
 var tag: [16]u8 = undefined;
-gcm.encrypt(&nonce_gcm, &plaintext, &additional_data, &ciphertext, &tag);
-const valid = gcm.decrypt(&nonce_gcm, &ciphertext, &additional_data, &tag, &decrypted);
-assert(valid); // Authentication check
+var sealed: [32]u8 = undefined;
+var opened: [32]u8 = undefined;
+gcm.encrypt(&nonce, &plaintext, &aad, &sealed, &tag);
+const valid = gcm.decrypt(&nonce, &sealed, &aad, &tag, &opened);
 
-// XTS mode - for disk encryption (requires 256-bit key)
-const xts_key = [_]u8{0} ** 32;
+// XTS (disk encryption, 32-byte key, 16-byte aligned, tweak = sector number)
+const xts_key = @as([32]u8, @splat(0));
 const xts = gmlib.sm4.SM4_XTS.init(&xts_key);
-const tweak_value: u64 = 0; // Sector number
-const sector_data = [_]u8{ /* 512 bytes */ };
+const sector = @as([512]u8, @splat(0));
 var encrypted_sector: [512]u8 = undefined;
-xts.encrypt(tweak_value, &sector_data, &encrypted_sector);
 var decrypted_sector: [512]u8 = undefined;
-xts.decrypt(tweak_value, &encrypted_sector, &decrypted_sector);
+xts.encrypt(0, &sector, &encrypted_sector);
+xts.decrypt(0, &encrypted_sector, &decrypted_sector);
 ```
 
 ## 🤝 Contributing

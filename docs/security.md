@@ -113,9 +113,19 @@ encrypt, and all pairing-precomputation table lookups keyed by public scalars.
 
 ### Automated check in CI
 
-`scripts/ct_lint.sh` runs in CI on every push. It is a deterministic
-source-level stand-in for ct-verif (which needs an F* toolchain that is not
-available here) and fails the build when:
+Two source-level lints run in CI on every push:
+
+- `scripts/ct_lint.sh` — the constant-time invariants listed below. It is a
+  deterministic stand-in for ct-verif (which needs an F* toolchain that is not
+  available here).
+- `scripts/security_lint.sh` — randomness and secret-handling invariants: the
+  cryptographic modules may not use a non-cryptographic RNG (`std.Random`,
+  DefaultPrng, Xoshiro, Wyhash), `std.Io.random` may only be called from
+  `src/random.zig` (the single entropy choke point), library modules may not
+  print debug output, and the `secure.zero` / `zeroize` / `deinit` entry points
+  must stay wired up.
+
+`scripts/ct_lint.sh` fails the build when:
 
 - a variable-time comparison (`std.mem.eql`, `mem.allEqual`, `== received_mac`,
   ...) reappears in a module that makes authentication decisions;

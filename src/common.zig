@@ -1,3 +1,6 @@
+//! Shared field-arithmetic scaffold (fiat-style Montgomery `Field`) reused by
+//! the SM2 and SM9 implementations.
+
 const std = @import("std");
 const crypto = std.crypto;
 const debug = std.debug;
@@ -203,6 +206,7 @@ pub fn Field(comptime params: FieldParams) type {
 
         /// Return the inverse of a field element, or 0 if a=0.
         // Field inversion from https://eprint.iacr.org/2021/549.pdf
+        /// Return the inverse of a field element (`0` maps to `0`).
         pub fn invert(a: Fe) Fe {
             const iterations = (49 * field_bits + if (field_bits < 46) 80 else 57) / 17;
             const Limbs = @TypeOf(a.limbs);

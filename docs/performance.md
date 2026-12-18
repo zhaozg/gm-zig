@@ -149,3 +149,29 @@ cc -O3 -I ~/work/Crypto/GmSSL/include scripts/bench_gmssl_all.c \
 
 These numbers are machine- and commit-specific and include run-to-run
 variance.
+
+## Performance regression detection
+
+`./zig-out/bin/bench --json` prints one compact JSON document with every
+benchmark's statistics (no raw sample arrays), which is what CI compares:
+
+```bash
+zig build -Doptimize=ReleaseFast
+./zig-out/bin/bench --json > bench-current.json
+python3 scripts/perf_check.py --current bench-current.json \
+    --baseline bench-baseline.json --threshold 1.5
+```
+
+- `scripts/perf_check.py` compares the `mean` and `p75` of each benchmark against
+  the baseline and exits non-zero when the worse of the two ratios exceeds
+  `--threshold` (default 1.5x). Faster results are reported but do not fail.
+- The CI `benchmark` job keeps the baseline in the GitHub Actions cache, keyed
+  by runner OS, and refreshes it after every push to `main`, so comparisons are
+  always between runs on the same machine class.
+- `--update bench-baseline.json` writes the current run as the new baseline
+  (useful after an intentional optimisation).
+- Seed a local baseline with `perf_check.py --bench ./zig-out/bin/bench --update
+  /tmp/baseline.json` if you want to bisect a regression by hand.
+
+The full suite (50 benchmarks, ~100 s) runs in CI; for a quick check use a
+filter, e.g. `./zig-out/bin/bench --json --filter SM4`.

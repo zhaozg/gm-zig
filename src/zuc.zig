@@ -1,3 +1,24 @@
+//! ZUC stream cipher family (GM/T 0001-2012): ZUC-128 keystream, EEA3
+//! confidentiality, EIA3 integrity, ZUC-256 and a small AEAD helper.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const key = @as([16]u8, @splat(0));
+//! const iv = @as([16]u8, @splat(0));
+//!
+//! var z = gmlib.zuc.ZUC.init(&key, &iv);
+//! var keystream: [2]u32 = undefined;
+//! z.generateKeystream(&keystream);
+//!
+//! // EIA3 MAC (32-bit) over a message.
+//! const mac = gmlib.zuc.ZUC.generateMACWithKey(&key, &iv, "message");
+//! const ok = gmlib.zuc.ZUC.verifyMACWithKey(&key, &iv, "message", mac);
+//! ```
+//!
+//! Errors: none — every function returns its result directly; MAC verification
+//! reports failure as `false`.
+
 // zuc.zig
 const std = @import("std");
 const mem = std.mem;
@@ -703,8 +724,11 @@ pub const ZUC_AEAD = struct {
     key: [16]u8,
     iv: [16]u8,
 
+    /// Size in bytes of the 32-bit ZUC-EIA3 MAC tag.
     pub const TAG_SIZE: usize = 4; // 32-bit MAC tag
+    /// Size in bytes of the 128-bit ZUC IV/nonce.
     pub const NONCE_SIZE: usize = 16; // 128-bit IV
+    /// Size in bytes of a ZUC-128 key.
     pub const KEY_SIZE: usize = 16; // 128-bit key
 
     /// Initialize a ZUC-AEAD context from a 16-byte key and 16-byte IV.

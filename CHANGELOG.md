@@ -7,26 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - unreleased
+
+Release-readiness work from `ROADMAP.md` Phase 2: versioning, documentation,
+testing and CI.
+
 ### Added
 
-- `docs/architecture.md`, `docs/standards.md`, `docs/interop.md`,
-  `docs/quickstart.md` and `zig build docs` (Zig autodoc HTML for the `gmlib`
-  module).
-- Property-based tests (`src/test/property_test.zig`) and `std.testing.fuzz`
-  harnesses (`src/test/fuzz_test.zig`) for SM3, SM4, SM2 and DER encoding.
-- `zig build coverage` (kcov) and a coverage job in CI.
-- Multi-platform CI matrix (Linux x86_64, macOS arm64, Windows x86_64), a WASM
-  build job, performance-regression detection (`zig build bench --json` +
-  `scripts/perf_check.sh`) and security linting (`scripts/security_lint.sh`).
+- `src/version.zig` is the single in-code version source (`gmlib.version`,
+  `gmlib.version_string`, `gmlib.getVersion`), re-exported by every algorithm
+  module; `scripts/check_version.sh` keeps it in sync with `build.zig.zon` and
+  `CHANGELOG.md`.
+- `CHANGELOG.md`, `RELEASE.md` (release checklist) and
+  `.github/workflows/release.yml` (verifies a `v*` tag and publishes the GitHub
+  Release with generated notes plus the CHANGELOG section).
+- Documentation: `docs/architecture.md`, `docs/standards.md`,
+  `docs/interop.md`, `docs/quickstart.md`; `zig build docs` renders the API
+  reference (Zig autodoc) into `zig-out/docs/api`.
+- Doc comments on every public declaration (467/467), checked by
+  `scripts/doc_lint.py` in CI; the code samples from the module doc comments are
+  compiled and executed by `src/test/doc_examples_test.zig`.
+- Property-based tests (`src/test/property_test.zig`, fixed seed) for SM3, SM4,
+  ZUC, SM2 signatures, encryption, key exchange, DER encoding and SEC1 points.
+- `std.testing.fuzz` harnesses (`src/test/fuzz_test.zig`) for SM3, SM4, ZUC,
+  SM2 sign/verify and encrypt/decrypt, and DER encoding; `zig build fuzz` builds
+  the instrumented binary.
+- SM9 performance guard tests (`src/test/sm9_perf_test.zig`) with generous
+  timeouts for pairing, key extraction, sign/verify and encrypt/decrypt.
+- Memory-leak checks: `src/leak_check.zig` (`zig build valgrind`) drives the
+  allocator-heavy APIs under `valgrind --leak-check=full`, plus the usual
+  `std.testing.allocator` leak detection in every test.
+- `zig build coverage` (kcov) and `zig build test-bin` (installs the test
+  executable as `zig-out/bin/gm-tests`).
+- `bench --json` emits machine-readable results; `scripts/perf_check.py`
+  compares them against a baseline and CI fails on a >1.5x regression.
+- `scripts/security_lint.sh`: no non-cryptographic RNG in the crypto modules,
+  `std.Io.random` only in `src/random.zig`, no debug output in library code,
+  wipe helpers wired up.
+- CI matrix across Linux x86_64, macOS arm64 and Windows x86_64, plus jobs for
+  WASM builds (freestanding + WASI), coverage, valgrind and benchmark
+  regression detection.
 
 ### Changed
 
-- `zig fmt --check` is now a required CI step (it used to be advisory).
+- `zig fmt --check build.zig src` is a required CI step (it used to be
+  advisory).
+- `src/root.zig` now re-exports `random` (the CSPRNG wrapper).
+- `zig build bench` is rejected with a clear message for freestanding WASM
+  targets instead of failing to compile.
 
 ### Fixed
 
 - `wasm32-freestanding` build: `src/wasm.zig` uses the current `io`-taking SM2
-  API and the benchmark executable is no longer built for WASM targets.
+  API, the current panic handler signature and `std.heap.wasm_allocator`; the
+  benchmark executable is no longer built for freestanding WASM targets.
 
 ## [0.1.0] - 2026-12-18
 
@@ -70,5 +104,6 @@ complete.
 - All authentication comparisons use constant-time helpers, guarded by
   `scripts/ct_lint.sh` and `test "Constant-time properties"`.
 
-[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/zhaozg/gm-zig/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zhaozg/gm-zig/releases/tag/v0.1.0

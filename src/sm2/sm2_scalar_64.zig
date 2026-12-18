@@ -38,10 +38,12 @@ inline fn cast(comptime DestType: type, target: anytype) DestType {
 
 // The type MontgomeryDomainFieldElement is a field element in the Montgomery domain.
 // Bounds: [[0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff]]
+/// A 256-bit scalar in Montgomery form, as four 64-bit limbs.
 pub const MontgomeryDomainFieldElement = [4]u64;
 
 // The type NonMontgomeryDomainFieldElement is a field element NOT in the Montgomery domain.
 // Bounds: [[0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff], [0x0 ~> 0xffffffffffffffff]]
+/// A 256-bit scalar in standard (non-Montgomery) form, as four 64-bit limbs.
 pub const NonMontgomeryDomainFieldElement = [4]u64;
 
 /// The function addcarryxU64 is an addition with carry.

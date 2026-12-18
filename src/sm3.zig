@@ -1,3 +1,22 @@
+//! SM3 hash function and HMAC (GM/T 0004-2012).
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const digest = gmlib.sm3.hash("abc");
+//!
+//! // Streaming: feed the message in chunks.
+//! var h = gmlib.sm3.SM3.init(.{});
+//! h.update("a");
+//! h.update("bc");
+//! const streamed = h.finalResult();
+//! // std.mem.eql(u8, &digest, &streamed) == true
+//!
+//! const mac = gmlib.sm3.hmac("key", "message");
+//! ```
+//!
+//! Errors: none — every function in this module is infallible.
+
 const std = @import("std");
 const testing = std.testing;
 const mem = std.mem;

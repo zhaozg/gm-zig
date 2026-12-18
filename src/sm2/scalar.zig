@@ -1,3 +1,6 @@
+//! Scalar arithmetic modulo the SM2 group order `n`, plus nonce generation
+//! from the system CSPRNG (`random.bytes`).
+
 const std = @import("std");
 const common = @import("../common.zig");
 const crypto = std.crypto;

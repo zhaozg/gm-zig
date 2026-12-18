@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current Version:** 0.0.0-alpha | **Zig:** 0.17.x | **Tests:** 267 passing
+> **Current Version:** 0.2.0 (v0.1.0 tagged) | **Zig:** 0.17.x | **Tests:** 310 passing
 
 ---
 
@@ -18,7 +18,7 @@
 | **SM9** | ✅ Complete | IBE encryption, signature, key agreement, pairing |
 | **ZUC** | ✅ Complete | Stream cipher, EEA3, EIA3, ZUC-256 keystream/MAC |
 | **Field Arithmetic** | ✅ Complete | Montgomery form, constant-time Field type |
-| **WASM Support** | ⚠️ Partial | WASI + freestanding targets declared; the `wasm32-freestanding` build currently fails (`src/wasm.zig` still calls the pre-`io` SM2 API, `bench` pulls in `std.Io.Threaded`) — see Phase 2.4 |
+| **WASM Support** | ✅ Complete | `wasm32-freestanding` (exports in `src/wasm.zig`) and `wasm32-wasi` both build in CI; the benchmark harness is skipped for freestanding targets |
 | **Test Suite** | ✅ All passing | Comprehensive coverage across all algorithms |
 | **CSPRNG** | ✅ Complete | System CSPRNG + WASM Web Crypto API fallback |
 | **Benchmarking** | ✅ Complete | Benchmark + performance analysis tools |
@@ -34,13 +34,13 @@
 | **Security** | 🟡 High | Secure memory zeroing covers the core SM2/SM9 key paths and the allocator-backed buffer audit is done (see `docs/security.md`); long-lived key storage outside those paths still relies on caller `zeroize` |
 | **Security** | 🟡 High | Authentication comparisons use constant-time helpers and `scripts/ct_lint.sh` guards them in CI; ct-verif itself is not run (needs an F* toolchain) |
 | **Correctness** | 🟡 High | The `sm9.standard` core matches external gmalg vectors; broader GmSSL CLI interop and more boundary vectors remain |
-| **Versioning** | 🟡 High | Version is `0.0.0` — no semantic versioning or CHANGELOG |
+| **Versioning** | 🟢 Medium | `v0.1.0` tagged, `0.2.0` in development; version lives in `build.zig.zon` + `src/version.zig` and is checked against `CHANGELOG.md` in CI |
 | **API** | 🟢 Medium | Error taxonomy unified under `GmError` with explicit per-module error sets and documented errors; allocator patterns still differ (owned buffers vs. caller buffers) |
-| **Testing** | 🟡 High | No fuzz testing, no property-based testing, no coverage reporting |
+| **Testing** | 🟢 Medium | Property-based tests, `std.testing.fuzz` harnesses, kcov coverage and valgrind leak checks are in CI; no long-running fuzzing campaign, no code-coverage threshold gate |
 | **Performance** | 🟢 Medium | No SIMD optimizations, no assembly backends |
 | **Compliance** | 🟡 High | No third-party audit, no formal verification |
-| **Documentation** | 🟡 High | Doc comments now cover the public API of SM2/SM3/SM4/SM9/ZUC including errors; no generated API reference |
-| **CI/CD** | 🟢 Medium | No coverage, no fuzzing, no performance regression detection |
+| **Documentation** | 🟢 Medium | Every public declaration documented (checked by `scripts/doc_lint.py`), `zig build docs` renders the API reference, `docs/` covers architecture, security, performance, standards, interop and quickstart |
+| **CI/CD** | 🟢 Medium | Matrix across Linux/macOS/Windows, WASM builds, coverage (kcov), leak check (valgrind), benchmark regression (threshold 1.5x) and three lints; no long-running fuzzing job |
 | **Interoperability** | 🟢 Medium | No C FFI, no language bindings, no PKI support |
 
 ---
@@ -88,52 +88,57 @@
 
 ---
 
-### Phase 2: Versioning & Quality (v0.2.0) — *Release Readiness*
+### Phase 2: Versioning & Quality (v0.2.0) — *Release Readiness* ✅
 
 > **Goal:** Establish proper versioning, documentation, and quality gates.
+>
+> **Status:** complete. `v0.1.0` is tagged; the Phase 2 work is in `main` with the
+> version bumped to `0.2.0` (tag to be cut following [RELEASE.md](RELEASE.md)).
 
 #### 2.1 Semantic Versioning & Release Process
-- [ ] Set version to `0.1.0` in `build.zig.zon`
-- [ ] Create `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com/) format
-- [ ] Create `RELEASE.md` with release checklist
-- [ ] Set up GitHub Releases with auto-generated changelogs
-- [ ] Add version string to library info (`src/sm9.zig` pattern → all modules)
+- [x] Set version to `0.1.0` in `build.zig.zon` (tagged `v0.1.0`; now bumped to `0.2.0`)
+- [x] Create `CHANGELOG.md` following [Keep a Changelog](https://keepachangelog.com/) format
+- [x] Create `RELEASE.md` with release checklist
+- [x] Set up GitHub Releases with auto-generated changelogs — `.github/workflows/release.yml` runs the checks on the tagged commit and calls `gh release create --generate-notes`, prepending the CHANGELOG section
+- [x] Add version string to library info (`src/sm9.zig` pattern → all modules) — `src/version.zig` is the single source; `gmlib`, `sm2`, `sm3`, `sm4`, `sm9`, `zuc` all export `version`, `version_string`, `getVersion`; `scripts/check_version.sh` keeps it in sync with `build.zig.zon` and `CHANGELOG.md`
 
 #### 2.2 Documentation
-- [ ] Add doc comments (`///`) to all public functions, types, and constants
-- [ ] Generate API documentation with `zig build docs`
-- [ ] Create `docs/` directory with:
-  - [ ] `docs/architecture.md` — Module structure and data flow
+- [x] Add doc comments (`///`) to all public functions, types, and constants — 467/467 public declarations, enforced by `scripts/doc_lint.py` in CI
+- [x] Generate API documentation with `zig build docs` → `zig-out/docs/api/index.html` (Zig autodoc)
+- [x] Create `docs/` directory with:
+  - [x] `docs/architecture.md` — Module structure and data flow
   - [x] `docs/security.md` — Security considerations, threat model, limitations
-  - [ ] `docs/performance.md` — Benchmark methodology and results
-  - [ ] `docs/interop.md` — Interoperability with other GM implementations
-  - [ ] `docs/standards.md` — GM/T standard compliance matrix
-- [ ] Add usage examples to each module's doc comments
-- [ ] Create `docs/quickstart.md` — 5-minute getting started guide
+  - [x] `docs/performance.md` — Benchmark methodology, results and regression detection
+  - [x] `docs/interop.md` — Interoperability with other GM implementations
+  - [x] `docs/standards.md` — GM/T standard compliance matrix
+- [x] Add usage examples to each module's doc comments — every module has a runnable example; the samples are compiled and executed by `src/test/doc_examples_test.zig`
+- [x] Create `docs/quickstart.md` — 5-minute getting started guide
 
 #### 2.3 Testing Improvements
-- [ ] Add code coverage reporting to CI (`zig build test --summary all`)
-- [ ] Add fuzz testing with `zig fuzz`:
-  - [ ] SM3 hash — roundtrip and collision resistance
-  - [ ] SM4 encrypt/decrypt — roundtrip for all modes
-  - [ ] SM2 sign/verify — roundtrip and invalid signature rejection
-  - [ ] SM2 encrypt/decrypt — roundtrip
-  - [ ] DER encoding/decoding — roundtrip
-- [ ] Add property-based tests:
-  - [ ] `sign(verify) == true` for random messages
-  - [ ] `decrypt(encrypt) == plaintext` for random data
-  - [ ] Key exchange shared key equality
-- [ ] Add memory leak detection (Valgrind / AddressSanitizer in CI)
+- [x] Add code coverage reporting to CI — `zig build coverage` (kcov) + the `coverage` CI job, report uploaded as an artifact
+- [x] Add fuzz testing with `std.testing.fuzz` (`src/test/fuzz_test.zig`; `zig build fuzz` builds the instrumented binary; CI runs the embedded corpus):
+  - [x] SM3 hash — roundtrip and collision resistance (streaming == one-shot, distinct messages differ)
+  - [x] SM4 encrypt/decrypt — roundtrip for all modes (ECB/CBC/CTR/GCM)
+  - [x] SM2 sign/verify — roundtrip and invalid signature rejection
+  - [x] SM2 encrypt/decrypt — roundtrip (both ciphertext formats + serialization)
+  - [x] DER encoding/decoding — roundtrip
+  - (ZUC keystream + EIA3 MAC roundtrip was added as well)
+- [x] Add property-based tests (`src/test/property_test.zig`, fixed seed):
+  - [x] `sign(verify) == true` for random messages
+  - [x] `decrypt(encrypt) == plaintext` for random data
+  - [x] Key exchange shared key equality
+  - (also SEC1 point encoding and SM4/ZUC roundtrips)
+- [x] Add memory leak detection (Valgrind in CI) — `src/leak_check.zig` + `zig build valgrind` + the `valgrind` CI job; every test additionally runs under `std.testing.allocator`, which fails on leaks
 - [x] Add SM9 boundary vectors for ID length, message length, and nonce range
-- [ ] Add SM9 performance tests with timeout guards (pairing is slow)
+- [x] Add SM9 performance tests with timeout guards (`src/test/sm9_perf_test.zig`: pairing, key extraction, sign/verify, encrypt/decrypt, with 10-20x headroom)
 
 #### 2.4 CI/CD Enhancements
-- [ ] Add multi-platform matrix: Linux x86_64, macOS arm64, Windows x86_64
+- [x] Add multi-platform matrix: Linux x86_64, macOS arm64, Windows x86_64 — `test` job matrix in `.github/workflows/ci.yml`
 - [x] Add Zig version matrix: 0.17.x
-- [ ] Add WASM build verification in CI
-- [ ] Add `zig fmt --check` as required CI step
-- [ ] Add performance regression detection (compare benchmark results across commits)
-- [ ] Add security linting (detect non-constant-time comparisons, insecure RNG usage)
+- [x] Add WASM build verification in CI — `wasm` job builds `wasm32-freestanding` (exports only) and `wasm32-wasi`; the freestanding build was fixed in this phase (`src/wasm.zig`, bench skipped for freestanding targets)
+- [x] Add `zig fmt --check` as required CI step — `lint` job, no longer `continue-on-error`
+- [x] Add performance regression detection (compare benchmark results across commits) — `bench --json` + `scripts/perf_check.py` + the `benchmark` job (baseline in the Actions cache, 1.5x threshold)
+- [x] Add security linting (detect non-constant-time comparisons, insecure RNG usage) — `scripts/ct_lint.sh` (constant-time) and `scripts/security_lint.sh` (RNG choke point, no debug output in library code, wipe helpers), both in the `lint` job
 
 ---
 
@@ -330,11 +335,12 @@ for them.
 ## 🏗️ Technical Debt Backlog
 
 ### Short-term (Fix in Phase 2)
-- [x] `src/root.zig` — unified error set `GmError` with comptime subset checks; version info is still SM9-only
-- [x] `src/sm9.zig` — version info only in SM9, not in other modules
+- [x] `src/root.zig` — unified error set `GmError` with comptime subset checks
+- [x] `src/sm9.zig` — version info only in SM9; now `src/version.zig` feeds every module
 - [x] `src/sm4.zig` — verify all modes have proper deinit patterns
 - [ ] `src/common.zig` — Field type lacks secure zeroing methods
-- [ ] No `CHANGELOG.md`, no `SECURITY.md`, no `docs/` content
+- [x] `CHANGELOG.md`, `RELEASE.md`, `docs/` (architecture, security, performance, standards, interop, quickstart)
+- [ ] `SECURITY.md` with a vulnerability disclosure policy (planned for Phase 6.4)
 
 ### Medium-term (Fix in Phase 3-4)
 - [ ] SM3 missing CMAC, HKDF, PBKDF2
@@ -361,7 +367,7 @@ for them.
 | **Code coverage** | Unknown | Unknown | 80%+ | 85%+ | 85%+ | 90%+ |
 | **CSPRNG** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Secure memory** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Doc comments** | ~65% | ~65% | 60%+ | 80%+ | 80%+ | 95%+ |
+| **Doc comments** | 100%* | 100% | 60%+ | 80%+ | 80%+ | 95%+ |
 | **CI platforms** | 1 | 1 | 3+ | 3+ | 3+ | 4+ |
 | **SM modes** | 5 | 5 | 5 | 8+ | 8+ | 8+ |
 | **Version** | 0.0.0 | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 1.0.0 |
@@ -395,4 +401,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (to be created in Phase 2).
 
 ---
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-18 (Phase 2 complete)*

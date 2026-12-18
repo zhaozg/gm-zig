@@ -1,5 +1,6 @@
 const std = @import("std");
 const zbench = @import("zbench");
+const gmlib = @import("root.zig");
 
 const sm3_bench = @import("bench/sm3.zig");
 const sm4_bench = @import("bench/sm4.zig");
@@ -7,6 +8,7 @@ const zuc_bench = @import("bench/zuc.zig");
 const sm2_bench = @import("bench/sm2.zig");
 const sm9_bench = @import("bench/sm9.zig");
 
+/// Entry point of the `bench` tool: parses `--filter` / `--list` and runs the zBench suite.
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
@@ -16,6 +18,7 @@ pub fn main(init: std.process.Init) !void {
 
     var filter: ?[]const u8 = null;
     var list_only = false;
+    var json_output = false;
 
     {
         var args_iter = try init.minimal.args.iterateAllocator(allocator);
@@ -32,6 +35,8 @@ pub fn main(init: std.process.Init) !void {
                 };
             } else if (std.mem.eql(u8, arg, "--list") or std.mem.eql(u8, arg, "-l")) {
                 list_only = true;
+            } else if (std.mem.eql(u8, arg, "--json")) {
+                json_output = true;
             } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
                 try printUsage();
                 return;
@@ -59,6 +64,14 @@ pub fn main(init: std.process.Init) !void {
             std.log.err("No benchmarks match filter: {s}\n", .{f});
             std.process.exit(1);
         }
+    }
+
+    // Machine-readable output for `scripts/perf_check.py` (performance
+    // regression detection in CI): one JSON document with every benchmark's
+    // timing statistics.
+    if (json_output) {
+        try runJson(bench, io, writer);
+        return;
     }
 
     // 获取当前日期时间
@@ -124,6 +137,60 @@ pub fn main(init: std.process.Init) !void {
     try bench.run(io, stdout);
 }
 
+/// Emit all benchmark results as one compact JSON document, one line per
+/// benchmark (the raw per-run samples are summarized, not included):
+///
+/// ```json
+/// {
+///   "tool": "gm-zig bench",
+///   "version": "0.1.0",
+///   "optimize": "ReleaseFast",
+///   "benchmarks": [
+///     {"name":"SM3 hash 64B  ","unit":"ns","runs":100000,"mean":469,"stddev":938,"min":428,"max":168628,"p75":447,"p99":635,"p995":707}
+///   ]
+/// }
+/// ```
+///
+/// `scripts/perf_check.py` reads this to detect performance regressions.
+fn runJson(bench: zbench.Benchmark, io: std.Io, writer: *std.Io.Writer) !void {
+    try writer.print(
+        \\{{
+        \\  "tool": "gm-zig bench",
+        \\  "version": "{s}",
+        \\  "optimize": "{s}",
+        \\  "benchmarks": [
+        \\
+    , .{ gmlib.version_string, @tagName(@import("builtin").mode) });
+
+    var iter = try bench.iterator();
+    var first = true;
+    while (try iter.next(io)) |step| switch (step) {
+        .progress => {},
+        .result => |result| {
+            defer result.deinit();
+            const stats = try zbench.statistics.Statistics(u64).init(result.readings.timings_ns);
+            if (!first) try writer.writeAll(",\n");
+            first = false;
+            try writer.print(
+                "    {{\"name\": \"{f}\", \"unit\": \"ns\", \"runs\": {d}, \"mean\": {d}, \"stddev\": {d}, \"min\": {d}, \"max\": {d}, \"p75\": {d}, \"p99\": {d}, \"p995\": {d}}}",
+                .{
+                    std.ascii.hexEscape(result.name, .lower),
+                    result.readings.timings_ns.len,
+                    stats.mean,
+                    stats.stddev,
+                    stats.min,
+                    stats.max,
+                    stats.percentiles.p75,
+                    stats.percentiles.p99,
+                    stats.percentiles.p995,
+                },
+            );
+        },
+    };
+
+    try writer.writeAll("\n  ]\n}\n");
+}
+
 fn printUsage() !void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     const io = threaded.io();
@@ -135,6 +202,7 @@ fn printUsage() !void {
         \\Options:
         \\  -f, --filter <pattern>    Run only benchmarks whose name contains the given pattern
         \\  -l, --list                List all available benchmarks (optionally filtered)
+        \\      --json                Print the results as one JSON document (for perf_check.py)
         \\  -h, --help                Show this help message
         \\
         \\Examples:
@@ -143,6 +211,7 @@ fn printUsage() !void {
         \\  bench --filter "SM2 sign" Run only SM2 signing benchmarks
         \\  bench --list              List all benchmarks
         \\  bench --list --filter ZUC List ZUC benchmarks
+        \\  bench --json > out.json   Machine-readable results for regression checks
         \\
     );
 }

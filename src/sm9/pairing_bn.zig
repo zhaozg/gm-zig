@@ -11,8 +11,10 @@ const Fp12 = bn.Fp12;
 const G1 = bn.G1;
 const G2 = bn.G2;
 
+/// Errors returned by the pairing helpers.
 pub const PairingError = error{PairingFailed};
 
+/// Embed an `Fp` element into `Fp12` (in the `c0.c0.c0` slot).
 pub fn f12FromFp(a: Fp) Fp12 {
     return .{
         .c2 = bn.f4Zero(),
@@ -21,6 +23,7 @@ pub fn f12FromFp(a: Fp) Fp12 {
     };
 }
 
+/// Raise `a` to a small exponent `e` by square-and-multiply.
 pub fn f12PowSmall(a: Fp12, e: u64) Fp12 {
     var r = bn.f12One();
     var base = a;
@@ -62,6 +65,7 @@ const FROB_FACTORS = [12]Fp{
     1,
 };
 
+/// The `Fp12` Frobenius endomorphism `x -> x^p`.
 pub fn frob1(x: Fp12) Fp12 {
     var out = bn.f12Zero();
     out.c2.c1.c1 = bn.mul(x.c2.c1.c1, FROB_FACTORS[0]);
@@ -185,6 +189,7 @@ fn g1ToFp12Point(p: G1) Fp12Point {
 
 const E_A_BITS = "00100000000000000000000000000000000000010000101011101100100111110";
 
+/// Run only the Miller loop of the R-ate pairing (no final exponentiation).
 pub fn pairingLoopOnly(p: G1, q: G2) Fp12 {
     const pp = g1ToFp12Point(p);
     const qq = phi(q);
@@ -202,6 +207,7 @@ pub fn pairingLoopOnly(p: G1, q: G2) Fp12 {
     return f;
 }
 
+/// The optimal R-ate pairing `e(P, Q)` for `P in G1` and `Q in G2`.
 pub fn pairing(p: G1, q: G2) Fp12 {
     if (p.x == 0 and p.y == 0) return bn.f12One();
     if (q.x.c1 == 0 and q.x.c0 == 0 and q.y.c1 == 0 and q.y.c0 == 0) return bn.f12One();
@@ -231,6 +237,7 @@ pub fn pairing(p: G1, q: G2) Fp12 {
     return finalExp(f);
 }
 
+/// Serialize an `Fp12` element to 384 big-endian bytes.
 pub fn toBytes(a: Fp12) [384]u8 {
     var out: [384]u8 = undefined;
     var o: usize = 0;

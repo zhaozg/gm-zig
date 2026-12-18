@@ -45,32 +45,38 @@ fn get(allocator: std.mem.Allocator) *Context {
     return &ctx.?;
 }
 
+/// Benchmark one SM9 (BN254) R-ate pairing.
 pub fn benchSm9Pairing(allocator: std.mem.Allocator) void {
     _ = allocator;
     _ = sm9.pairing.pairing(bn.P1, bn.P2);
 }
 
+/// Benchmark SM9 signing-key extraction (a pairing plus a scalar multiply).
 pub fn benchSm9KeyExtractSign(allocator: std.mem.Allocator) void {
     const c = get(allocator);
     _ = sm9.standard.signUserKey(allocator, c.sign_master, "bench@example.com") catch return;
 }
 
+/// Benchmark an SM9 signature over a short message.
 pub fn benchSm9Sign(allocator: std.mem.Allocator) void {
     const c = get(allocator);
     _ = sm9.standard.sign(allocator, &c.message, c.sign_key, c.sign_master.public_key, c.nonce) catch return;
 }
 
+/// Benchmark an SM9 signature verification.
 pub fn benchSm9Verify(allocator: std.mem.Allocator) void {
     const c = get(allocator);
     _ = sm9.standard.verify(allocator, &c.message, c.signature, "bench@example.com", c.sign_master.public_key) catch return;
 }
 
+/// Benchmark an SM9 identity-based encryption.
 pub fn benchSm9Encrypt(allocator: std.mem.Allocator) void {
     const c = get(allocator);
     const ct = sm9.standard.encrypt(allocator, &c.message, "bench@example.com", c.encrypt_master.public_key, c.nonce) catch return;
     allocator.free(ct.C2);
 }
 
+/// Benchmark an SM9 identity-based decryption.
 pub fn benchSm9Decrypt(allocator: std.mem.Allocator) void {
     const c = get(allocator);
     const pt = sm9.standard.decrypt(allocator, c.ciphertext, "bench@example.com", c.encrypt_key) catch return;

@@ -1,3 +1,33 @@
+//! SM4 block cipher and its modes of operation (GM/T 0002-2012).
+//!
+//! Modes: ECB, CBC, CTR, GCM and XTS. Keys are 16 bytes (32 for XTS), blocks
+//! are 16 bytes.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const key = @as([16]u8, @splat(0x01));
+//! var ecb = gmlib.sm4.SM4_ECB.init(&key);
+//! var ciphertext: [16]u8 = undefined;
+//! var plaintext: [16]u8 = undefined;
+//! const block = @as([16]u8, @splat(0x42));
+//! ecb.encrypt(&block, &ciphertext);
+//! ecb.decrypt(&ciphertext, &plaintext);
+//!
+//! // AEAD (GCM): 12-byte nonce, 16-byte tag, returns false on tag mismatch.
+//! const gcm = gmlib.sm4.SM4_GCM.init(&key);
+//! const nonce = @as([12]u8, @splat(0));
+//! var tag: [16]u8 = undefined;
+//! var sealed: [5]u8 = undefined;
+//! var opened: [5]u8 = undefined;
+//! gcm.encrypt(&nonce, "hello", "aad", &sealed, &tag);
+//! const ok = gcm.decrypt(&nonce, &sealed, "aad", &tag, &opened);
+//! ```
+//!
+//! Errors: none. The API is infallible; `SM4_GCM.decrypt` reports a bad tag by
+//! returning `false`. Input/output lengths must obey the documented `assert`s
+//! (16-byte multiples for ECB/CBC/XTS, equal lengths for CTR/GCM).
+
 const std = @import("std");
 const assert = std.debug.assert;
 const builtin = @import("builtin");

@@ -5,23 +5,18 @@ const sm3 = root.sm3;
 const sm4 = root.sm4;
 const sm2 = root.sm2;
 
-pub const io_mode = .disabled;
-
 const wasmRng = @import("wasmRng.zig");
 
-pub const panic = customPanic;
-fn customPanic(msg: []const u8, error_return_trace: ?*std.builtin.StackTrace, ret_addr: ?usize) noreturn {
+/// Freestanding WASM has no stderr, so a panic just traps the module.
+pub const panic = std.debug.FullPanic(customPanic);
+fn customPanic(msg: []const u8, first_trace_addr: ?usize) noreturn {
     _ = msg;
-    _ = error_return_trace;
-    _ = ret_addr;
+    _ = first_trace_addr;
     while (true) {}
 }
 
-// 自定义内存分配器
-const allocator: std.mem.Allocator = .{
-    .ptr = undefined,
-    .vtable = &std.heap.WasmAllocator.vtable,
-};
+/// The WebAssembly allocator (`std.heap.wasm_allocator` backed by `memory.grow`).
+const allocator: std.mem.Allocator = std.heap.wasm_allocator;
 
 ///导出一个addPoi函数供wasm调用
 export fn version() i32 {
@@ -104,8 +99,10 @@ export fn sm2sign(priKey: [*]const u8, msg: [*]const u8, msg_len: usize, sigval:
 
     const msgSlice = msg[0..msg_len];
 
+    // The nonce comes from `random.bytes`, which on freestanding WASM uses
+    // `wasmRng` (seeded from JS via `setRandomSeed`), so `io` is never touched.
     const options = sm2.signature.SignatureOptions{};
-    const sig = sm2.signature.sign(msgSlice, key_pair.private_key, key_pair.public_key, options) catch @panic("signature generation failed");
+    const sig = sm2.signature.sign(undefined, msgSlice, key_pair.private_key, key_pair.public_key, options) catch @panic("signature generation failed");
     const bytes = sig.toBytes();
     std.mem.copyForwards(u8, sigval[0..bytes.len], &bytes);
 }
@@ -130,4 +127,5 @@ export fn sm2verify(pubKey: [*]const u8, msg: [*]const u8, msg_len: usize, signa
     return valid;
 }
 
+/// Freestanding WASM has no entry point; the `export fn`s above are the API.
 pub fn main() !void {}

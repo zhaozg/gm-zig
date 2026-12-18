@@ -1,3 +1,36 @@
+//! SM2 key exchange protocol (GM/T 0003.3-2012).
+//!
+//! Both parties create a `KeyExchangeContext`, exchange their ephemeral public
+//! keys, and then run `keyExchangeInitiator` / `keyExchangeResponder` on the
+//! same inputs to derive the same shared key.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const alice = try gmlib.sm2.KeyPair.generate(io);
+//! const bob = try gmlib.sm2.KeyPair.generate(io);
+//!
+//! var ctx_a = try gmlib.sm2.key_exchange.KeyExchangeContext.init(io, .initiator, alice.private_key, alice.public_key, "alice");
+//! defer ctx_a.deinit();
+//! var ctx_b = try gmlib.sm2.key_exchange.KeyExchangeContext.init(io, .responder, bob.private_key, bob.public_key, "bob");
+//! defer ctx_b.deinit();
+//!
+//! const ra_bytes = ctx_a.getEphemeralPublicKey();
+//! const rb_bytes = ctx_b.getEphemeralPublicKey();
+//! const ra = try gmlib.sm2.SM2.fromSec1(&ra_bytes);
+//! const rb = try gmlib.sm2.SM2.fromSec1(&rb_bytes);
+//!
+//! const result_a = try gmlib.sm2.key_exchange.keyExchangeInitiator(allocator, &ctx_a, bob.public_key, rb, "bob", 16, true);
+//! defer result_a.deinit(allocator);
+//! const result_b = try gmlib.sm2.key_exchange.keyExchangeResponder(allocator, &ctx_b, alice.public_key, ra, "alice", 16, true);
+//! defer result_b.deinit(allocator);
+//! // result_a.shared_key == result_b.shared_key
+//! ```
+//!
+//! Errors: `Error` — `InvalidRole` when a context is used on the wrong side,
+//! `InvalidLength` for `key_length == 0`, `IdentityElement` for degenerate
+//! keys, `NonCanonical` for out-of-range scalars, plus `OutOfMemory`.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;

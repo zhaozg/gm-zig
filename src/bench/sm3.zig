@@ -47,10 +47,12 @@ const Sm3BenchContext = struct {
 
 var sm3_ctx: ?Sm3BenchContext = null;
 
+/// zBench hook: allocate the shared SM3 input buffers before the first run.
 pub fn beforeAll() void {
     // Context is initialized in each benchmark function using allocator
 }
 
+/// zBench hook: free the shared SM3 input buffers.
 pub fn afterAll() void {
     if (sm3_ctx) |*ctx| {
         ctx.deinit();

@@ -1,3 +1,19 @@
+//! Cryptographically secure random bytes.
+//!
+//! Native targets use the system CSPRNG (`std.Io.random`); freestanding WASM
+//! uses the Web Crypto seeded generator in `wasmRng.zig`. This is the single
+//! place in the library that touches the OS entropy source, so a security
+//! review only has to check this file (enforced by `scripts/security_lint.sh`).
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! var nonce: [16]u8 = undefined;
+//! gmlib.random.bytes(io, &nonce);
+//! ```
+//!
+//! Errors: none.
+
 const std = @import("std");
 const builtin = @import("builtin");
 

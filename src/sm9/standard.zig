@@ -323,6 +323,7 @@ pub fn decrypt(
     return message;
 }
 
+/// Which side of the SM9 key-agreement exchange a caller is.
 pub const KeyExchangeRole = enum { initiator, responder };
 
 fn g1Raw(p: bn.G1) [64]u8 {

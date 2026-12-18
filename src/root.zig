@@ -6,18 +6,27 @@
 
 const std = @import("std");
 
+/// SM3 hash and HMAC (GM/T 0004-2012).
 pub const sm3 = @import("./sm3.zig");
+/// SM4 block cipher and its modes of operation (GM/T 0002-2012).
 pub const sm4 = @import("./sm4.zig");
+/// SM2 public-key cryptography: signature, encryption, key exchange (GM/T 0003-2012).
 pub const sm2 = @import("./sm2.zig");
+/// SM9 identity-based cryptography (GM/T 0044-2016).
 pub const sm9 = @import("./sm9.zig");
+/// ZUC stream cipher, EEA3, EIA3 and ZUC-256 (GM/T 0001-2012).
 pub const zuc = @import("./zuc.zig");
+/// Constant-time comparison and memory-zeroing helpers.
 pub const secure = @import("./secure.zig");
+/// Cryptographically secure random bytes (the library's single entropy source).
+pub const random = @import("./random.zig");
+/// Version metadata and the `Version` struct.
 pub const version_info = @import("./version.zig");
 
 /// Library version (see `version_info.Version`).
 pub const version = version_info.current;
 
-/// Library version rendered as `"major.minor.patch"`, e.g. `"0.1.0"`.
+/// Library version rendered as `"major.minor.patch"`, e.g. `"0.2.0"`.
 pub const version_string = version_info.string;
 
 /// Return the library version as a newly allocated string.

@@ -7,6 +7,11 @@ test {
     _ = @import("test/sm2_encryption_test.zig");
     _ = @import("test/sm2_key_exchange_test.zig");
     _ = @import("test/secure_test.zig");
+    _ = @import("test/doc_examples_test.zig");
+    _ = @import("test/property_test.zig");
+    _ = @import("test/fuzz_test.zig");
+    _ = @import("test/sm9_perf_test.zig");
+    _ = @import("leak_check.zig");
 
     _ = @import("zuc.zig");
     _ = @import("test/zuc256_test.zig");

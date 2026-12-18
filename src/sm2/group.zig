@@ -1,3 +1,16 @@
+//! The SM2 curve group (`sm2p256v1`): Jacobian point arithmetic, scalar
+//! multiplication and SEC1 (de)serialization.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! var secret_scalar = @as([32]u8, @splat(0));
+//! secret_scalar[31] = 1; // scalar 1
+//! const point = try gmlib.sm2.SM2.basePoint.mul(secret_scalar, .big);
+//! const sec1 = point.toUncompressedSec1();
+//! const round_trip = try gmlib.sm2.SM2.fromSec1(&sec1);
+//! ```
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;
@@ -13,6 +26,7 @@ pub const SM2 = struct {
     /// The underlying prime field.
     /// Field arithmetic mod the order of the main subgroup.
     pub const scalar = @import("scalar.zig");
+    /// Re-export of the SM2 base-field element type.
     pub const Fe = @import("field.zig").Fe;
 
     x: Fe,
@@ -34,7 +48,9 @@ pub const SM2 = struct {
     // SM2 curve: y² = x³ + ax + b
     // a = -3 = 0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC
     // B = 0x28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93
+    /// Curve coefficient `a = p - 3` of the SM2 curve (`sm2p256v1`).
     pub const A = Fe.fromInt(0xFFFFFFFEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF00000000FFFFFFFFFFFFFFFC) catch unreachable;
+    /// Curve coefficient `b` of the SM2 curve (`sm2p256v1`).
     pub const B = Fe.fromInt(0x28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93) catch unreachable;
 
     /// Reject the neutral element.
@@ -165,6 +181,7 @@ pub const SM2 = struct {
 
     /// Double a SM2 point.
     // Corrected doubling algorithm for SM2 using Jacobian coordinates
+    /// Point doubling in Jacobian coordinates, specialised for `a = -3`.
     pub fn dbl(p: SM2) SM2 {
         if (p.z.isZero()) {
             return SM2.identityElement;
@@ -287,6 +304,7 @@ pub const SM2 = struct {
         return n1.equivalent(n2) and s1.equivalent(s2);
     }
 
+    /// Constant-time conditional move: `p.* = c == 1 ? a : p.*`.
     pub fn cMov(p: *SM2, a: SM2, c: u1) void {
         p.x.cMov(a.x, c);
         p.y.cMov(a.y, c);
@@ -482,6 +500,7 @@ pub const SM2 = struct {
         return result;
     }
 
+    /// Affine `(x, y)` coordinates of a curve point.
     pub const AffineCoordinates = struct {
         x: SM2.Fe,
         y: SM2.Fe,
@@ -489,6 +508,7 @@ pub const SM2 = struct {
         /// Identity element in affine coordinates.
         pub const identityElement = AffineCoordinates{ .x = Fe.zero, .y = Fe.zero };
 
+        /// Negate an affine point (`y -> p - y`).
         pub fn neg(p: AffineCoordinates) AffineCoordinates {
             return .{ .x = p.x, .y = p.y.neg() };
         }

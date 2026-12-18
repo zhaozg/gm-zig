@@ -1,3 +1,23 @@
+//! SM2 public-key encryption (GM/T 0003.4-2012).
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const key_pair = try gmlib.sm2.KeyPair.generate(io);
+//! const ciphertext = try gmlib.sm2.encryption.encrypt(io, allocator, "secret", key_pair.public_key, .c1c3c2);
+//! defer ciphertext.deinit(allocator);
+//!
+//! const plaintext = try gmlib.sm2.encryption.decrypt(allocator, ciphertext, key_pair.private_key);
+//! defer {
+//!     gmlib.secure.zero(plaintext);
+//!     allocator.free(plaintext);
+//! }
+//! ```
+//!
+//! Errors: `Error` — see `encrypt` / `decrypt`. `decrypt` returns
+//! `error.InvalidMac` when `C3` does not match, and clears the partially
+//! decrypted buffer before freeing it.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;

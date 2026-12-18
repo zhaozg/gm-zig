@@ -3,22 +3,33 @@
 
 const std = @import("std");
 
+/// The BN254 base field `Fp`: a 256-bit integer reduced modulo `P`.
 pub const Fp = u256;
+/// Quadratic extension `Fp2 = Fp[u]/(u^2 + 2)`, stored as `c1*u + c0`.
 pub const Fp2 = struct { c1: Fp, c0: Fp }; // c1*u + c0, u^2 = -2
+/// Degree-4 extension `Fp4 = Fp2[v]/(v^2 - u)`, stored as `c1*v + c0`.
 pub const Fp4 = struct { c1: Fp2, c0: Fp2 }; // c1*v + c0, v^2 = u
+/// Degree-12 extension `Fp12 = Fp4[w]/(w^3 - v)`, stored as `c2*w^2 + c1*w + c0`.
 pub const Fp12 = struct { c2: Fp4, c1: Fp4, c0: Fp4 }; // c2*w^2+c1*w+c0, w^3=v
 
+/// Field modulus `p` of the BN254 curve used by SM9.
 pub const P: Fp = 0xB640000002A3A6F1D603AB4FF58EC74521F2934B1A7AEEDBE56F9B27E351457D;
+/// Subgroup order `n` (the order of `G1` and `G2`).
 pub const N: Fp = 0xB640000002A3A6F1D603AB4FF58EC74449F2934B18EA8BEEE56EE19CD69ECF25;
+/// BN parameter `t` (Frobenius trace minus one).
 pub const T: u64 = 0x600000000058F98A;
 
+/// An affine point of `G1` over `Fp`; `(0, 0)` represents the point at infinity.
 pub const G1 = struct { x: Fp, y: Fp };
+/// An affine point of the sextic twist `G2` over `Fp2`; `(0, 0)` is infinity.
 pub const G2 = struct { x: Fp2, y: Fp2 };
 
+/// Generator `P1` of `G1`.
 pub const P1 = G1{
     .x = 0x93DE051D62BF718FF5ED0704487D01D6E1E4086909DC3280E8C4E4817C66DDDD,
     .y = 0x21FE8DDA4F21E607631065125C395BBC1C1C00CBFA6024350C464CD70A3EA616,
 };
+/// Generator `P2` of `G2`.
 pub const P2 = G2{
     .x = .{
         .c1 = 0x85AEF3D078640C98597B6027B441A01FF1DD2C190F5E93C454806C11D8806141,
@@ -29,12 +40,15 @@ pub const P2 = G2{
         .c0 = 0xA7CF28D519BE3DA65F3170153D278FF247EFBA98A71A08116215BBA5C999A7C7,
     },
 };
+/// `b'` coefficient of the twist `y^2 = x^3 + b'` defining `G2`.
 pub const B_TWIST = Fp2{ .c1 = 5, .c0 = 0 };
 
+/// `a + b mod p`.
 pub fn add(a: Fp, b: Fp) Fp {
     const s = a +% b;
     return if (s < a or s >= P) s -% P else s;
 }
+/// `a - b mod p`.
 pub fn sub(a: Fp, b: Fp) Fp {
     const d = a -% b;
     return if (a < b) d +% P else d;
@@ -123,10 +137,12 @@ fn montMul(a: Fp, b: Fp) Fp {
     return fromLimbs(r[0..4].*);
 }
 
+/// `a * b mod p`.
 pub fn mul(a: Fp, b: Fp) Fp {
     // a*b*R^-1 then *R^2*R^-1 = a*b.
     return montMul(montMul(a, b), fromLimbs(MONT_R2));
 }
+/// `-a mod p` (`0` maps to `0`).
 pub fn neg(a: Fp) Fp {
     return if (a == 0) 0 else P - a;
 }
@@ -150,6 +166,7 @@ fn selectFp(bit: u1, a: Fp, b: Fp) Fp {
     const mask: Fp = 0 -% @as(Fp, bit);
     return (a & mask) | (b & ~mask);
 }
+/// Multiplicative inverse `a^-1 mod p` (`0` maps to `0`).
 pub fn inv(a: Fp) Fp {
     if (a == 0) return 0;
     // Binary extended Euclidean inverse for an odd modulus.
@@ -186,21 +203,27 @@ pub fn inv(a: Fp) Fp {
     return if (u == 1) x1 else x2;
 }
 
+/// The zero element of `Fp2`.
 pub fn f2Zero() Fp2 {
     return .{ .c1 = 0, .c0 = 0 };
 }
+/// The one element of `Fp2`.
 pub fn f2One() Fp2 {
     return .{ .c1 = 0, .c0 = 1 };
 }
+/// `a + b` in `Fp2`.
 pub fn f2Add(a: Fp2, b: Fp2) Fp2 {
     return .{ .c1 = add(a.c1, b.c1), .c0 = add(a.c0, b.c0) };
 }
+/// `a - b` in `Fp2`.
 pub fn f2Sub(a: Fp2, b: Fp2) Fp2 {
     return .{ .c1 = sub(a.c1, b.c1), .c0 = sub(a.c0, b.c0) };
 }
+/// `-a` in `Fp2`.
 pub fn f2Neg(a: Fp2) Fp2 {
     return .{ .c1 = neg(a.c1), .c0 = neg(a.c0) };
 }
+/// `a * b` in `Fp2` (Karatsuba, using `u^2 = -2`).
 pub fn f2Mul(a: Fp2, b: Fp2) Fp2 {
     const t0 = mul(a.c1, b.c1);
     const t1 = mul(a.c0, b.c0);
@@ -209,18 +232,22 @@ pub fn f2Mul(a: Fp2, b: Fp2) Fp2 {
         .c0 = sub(t1, mul(2, t0)),
     };
 }
+/// Multiplicative inverse in `Fp2` (`0` maps to `0`).
 pub fn f2Inv(a: Fp2) Fp2 {
     const den = sub(neg(mul(2, mul(a.c1, a.c1))), mul(a.c0, a.c0));
     const d = inv(den);
     return .{ .c1 = mul(a.c1, d), .c0 = neg(mul(a.c0, d)) };
 }
+/// True when both coefficients of `a` are zero.
 pub fn f2IsZero(a: Fp2) bool {
     return a.c1 == 0 and a.c0 == 0;
 }
+/// True when `a` and `b` are the same `Fp2` element.
 pub fn f2Eq(a: Fp2, b: Fp2) bool {
     return a.c1 == b.c1 and a.c0 == b.c0;
 }
 
+/// Square root in `Fp2` (`null` when `a` is not a quadratic residue).
 pub fn f2Sqrt(a: Fp2) ?Fp2 {
     const t = sub(mul(a.c0, a.c0), mul(2, mul(a.c1, a.c1)));
     const w = fpSqrt(t) orelse return null;
@@ -238,6 +265,7 @@ pub fn f2Sqrt(a: Fp2) ?Fp2 {
     return null;
 }
 
+/// Square root in `Fp` (`null` when `a` is not a quadratic residue).
 pub fn fpSqrt(a: Fp) ?Fp {
     if (a == 0) return 0;
     const q = P;
@@ -250,6 +278,7 @@ pub fn fpSqrt(a: Fp) ?Fp {
     return null;
 }
 
+/// Add two `G2` points in affine coordinates (`(0, 0)` is infinity).
 pub fn g2Add(p: G2, q: G2) G2 {
     // Infinity is (0, 0).
     if (p.x.c1 == 0 and p.x.c0 == 0 and p.y.c1 == 0 and p.y.c0 == 0) return q;
@@ -293,6 +322,7 @@ pub fn g2Mul(k: Fp, p: G2) G2 {
     return g2JacToAffine(r);
 }
 
+/// Add two `G1` points in affine coordinates (`(0, 0)` is infinity).
 pub fn g1Add(p: G1, q: G1) G1 {
     if (p.x == 0 and p.y == 0) return q;
     if (q.x == 0 and q.y == 0) return p;
@@ -430,6 +460,7 @@ fn g2JacToAffine(p: G2Jac) G2 {
     return .{ .x = f2Mul(p.x, zinv2), .y = f2Mul(p.y, f2Mul(zinv2, zinv)) };
 }
 
+/// True when `p` satisfies the twist equation `y^2 = x^3 + B_TWIST`.
 pub fn g2OnCurve(p: G2) bool {
     const y2 = f2Mul(p.y, p.y);
     const x3 = f2Mul(f2Mul(p.x, p.x), p.x);
@@ -513,24 +544,30 @@ test "Fp12 arithmetic is internally consistent" {
     try std.testing.expect(f12Eq(f12Mul(x, f12Inv(x)), f12One()));
 }
 
+/// The zero element of `Fp4`.
 pub fn f4Zero() Fp4 {
     return .{ .c1 = f2Zero(), .c0 = f2Zero() };
 }
+/// The one element of `Fp4`.
 pub fn f4One() Fp4 {
     return .{ .c1 = f2Zero(), .c0 = f2One() };
 }
+/// `a + b` in `Fp4`.
 pub fn f4Add(a: Fp4, b: Fp4) Fp4 {
     return .{ .c1 = f2Add(a.c1, b.c1), .c0 = f2Add(a.c0, b.c0) };
 }
+/// `a - b` in `Fp4`.
 pub fn f4Sub(a: Fp4, b: Fp4) Fp4 {
     return .{ .c1 = f2Sub(a.c1, b.c1), .c0 = f2Sub(a.c0, b.c0) };
 }
+/// `-a` in `Fp4`.
 pub fn f4Neg(a: Fp4) Fp4 {
     return .{ .c1 = f2Neg(a.c1), .c0 = f2Neg(a.c0) };
 }
 fn f4Alpha() Fp2 {
     return .{ .c1 = 1, .c0 = 0 };
 }
+/// `a * b` in `Fp4` (Karatsuba, using `v^2 = u`).
 pub fn f4Mul(a: Fp4, b: Fp4) Fp4 {
     const t0 = f2Mul(a.c1, b.c1);
     const t1 = f2Mul(a.c0, b.c0);
@@ -539,6 +576,7 @@ pub fn f4Mul(a: Fp4, b: Fp4) Fp4 {
         .c0 = f2Add(f2Mul(f4Alpha(), t0), t1),
     };
 }
+/// Multiplicative inverse in `Fp4` (`0` maps to `0`).
 pub fn f4Inv(a: Fp4) Fp4 {
     const den = f2Sub(f2Mul(f4Alpha(), f2Mul(a.c1, a.c1)), f2Mul(a.c0, a.c0));
     const d = f2Inv(den);
@@ -547,16 +585,20 @@ pub fn f4Inv(a: Fp4) Fp4 {
 fn f4ByV(a: Fp4) Fp4 {
     return f4Mul(a, .{ .c1 = f2One(), .c0 = f2Zero() });
 }
+/// True when `a` and `b` are the same `Fp4` element.
 pub fn f4Eq(a: Fp4, b: Fp4) bool {
     return f2Eq(a.c1, b.c1) and f2Eq(a.c0, b.c0);
 }
+/// True when both `Fp2` coefficients of `a` are zero.
 pub fn f4IsZero(a: Fp4) bool {
     return a.c1.c1 == 0 and a.c1.c0 == 0 and a.c0.c1 == 0 and a.c0.c0 == 0;
 }
 
+/// The zero element of `Fp12`.
 pub fn f12Zero() Fp12 {
     return .{ .c2 = f4Zero(), .c1 = f4Zero(), .c0 = f4Zero() };
 }
+/// The one element of `Fp12`.
 pub fn f12One() Fp12 {
     return .{ .c2 = f4Zero(), .c1 = f4Zero(), .c0 = f4One() };
 }
@@ -574,6 +616,7 @@ pub fn f12Select(bit: u1, a: Fp12, b: Fp12) Fp12 {
     };
 }
 
+/// `a * b` in `Fp12` (Karatsuba over `Fp4`, using `w^3 = v`).
 pub fn f12Mul(a: Fp12, b: Fp12) Fp12 {
     const z2 = f4Mul(a.c2, b.c2);
     const z1 = f4Mul(a.c1, b.c1);
@@ -589,6 +632,7 @@ pub fn f12Mul(a: Fp12, b: Fp12) Fp12 {
         .c0 = f4Add(f4ByV(cross2), z0),
     };
 }
+/// Multiplicative inverse in `Fp12` (`0` maps to `0`).
 pub fn f12Inv(a: Fp12) Fp12 {
     const uz2 = f4ByV(a.c2);
     const uz1 = f4ByV(a.c1);
@@ -599,10 +643,12 @@ pub fn f12Inv(a: Fp12) Fp12 {
     const d = f4Inv(det);
     return .{ .c2 = f4Mul(t0, d), .c1 = f4Mul(t1, d), .c0 = f4Mul(t2, d) };
 }
+/// True when `a` and `b` are the same `Fp12` element.
 pub fn f12Eq(a: Fp12, b: Fp12) bool {
     return f4Eq(a.c2, b.c2) and f4Eq(a.c1, b.c1) and f4Eq(a.c0, b.c0);
 }
 
+/// True when `p` satisfies `y^2 = x^3 + 5`.
 pub fn g1OnCurve(p: G1) bool {
     return mul(p.y, p.y) == add(mul(mul(p.x, p.x), p.x), 5);
 }

@@ -14,6 +14,7 @@ fn freeSensitive(allocator: std.mem.Allocator, buf: []u8) void {
     allocator.free(buf);
 }
 
+/// Demo CLI: walks through SM2, SM3, SM4, SM9 and ZUC and prints their results.
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const allocator = init.gpa;

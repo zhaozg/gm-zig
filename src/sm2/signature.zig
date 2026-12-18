@@ -1,3 +1,20 @@
+//! SM2 digital signature (GM/T 0003.2-2012).
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! // `io` comes from `std.process.Init.io` (or any `std.Io` you already have);
+//! // it is used to draw the per-signature nonce from the system CSPRNG.
+//! const key_pair = try gmlib.sm2.KeyPair.generate(io);
+//! const options = gmlib.sm2.signature.SignatureOptions{}; // default user ID
+//!
+//! const sig = try gmlib.sm2.signature.sign(io, "message", key_pair.private_key, key_pair.public_key, options);
+//! const ok = try gmlib.sm2.signature.verify("message", sig, key_pair.public_key, options);
+//! ```
+//!
+//! Errors: see `SignError` and `VerifyError`. Verification failures are reported
+//! as `false` (not an error); `verify` only errors on malformed input.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;

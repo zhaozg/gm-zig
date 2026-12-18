@@ -1,3 +1,23 @@
+//! Shared SM2 helpers: the SM3-based KDF, the `ZA` user hash and DER signature
+//! encoding.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! const key = try gmlib.sm2.utils.kdf(allocator, "shared secret", 32);
+//! defer {
+//!     gmlib.secure.zero(key);
+//!     allocator.free(key);
+//! }
+//!
+//! const coords = key_pair.getPublicKeyCoordinates();
+//! const za = gmlib.sm2.utils.computeUserHash("1234567812345678", coords.x, coords.y);
+//! ```
+//!
+//! Errors: `KdfError` (`InvalidLength` for a zero-length output,
+//! `KDFComputationFailed` when the stream is all zero, `OutOfMemory`),
+//! `InvalidSignature` from `decodeSignatureDER`.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;

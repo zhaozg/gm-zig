@@ -75,3 +75,4 @@ gh release create v<version> --verify-tag --generate-notes --title "v<version>"
 | Tag | Date | Notes |
 |-----|------|-------|
 | `v0.1.0` | 2026-12-18 | First tagged release; Phase 1 security hardening complete |
+| `v0.2.0` | pending | Phase 2 release readiness (docs, fuzzing, coverage, CI matrix); version bumped, tag to be cut |

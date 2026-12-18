@@ -63,13 +63,16 @@ pub const ByteArrayRandom = struct {
     }
 };
 
+/// Reseed the WASM-side generator from JS-provided entropy.
 pub fn init(seed: []const u8) void {
     global = ByteArrayRandom.init(seed);
 }
+/// Fill `buf` from the WASM-side generator.
 pub fn random(buf: []u8) void {
     global.random().bytes(buf);
 }
 
+/// The generator wrapped as a `std.Random` interface.
 pub fn getDefault() *const std.Random {
     return &global.random();
 }

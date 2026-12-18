@@ -5,54 +5,218 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  test:
+  # ---------------------------------------------------------------------------
+  # Static checks: version consistency, constant-time and security lint,
+  # documentation coverage, formatting. Fast, so they run first.
+  # ---------------------------------------------------------------------------
+  lint:
+    name: Lint (static checks)
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Version consistency (build.zig.zon / src/version.zig / CHANGELOG)
+        run: bash scripts/check_version.sh
+
+      - name: Constant-time lint
+        run: bash scripts/ct_lint.sh
+
+      - name: Security lint (randomness, debug output, wipe helpers)
+        run: bash scripts/security_lint.sh
+
+      - name: Documentation lint (every public declaration documented)
+        run: python3 scripts/doc_lint.py
+
+      - name: Code format (required)
+        run: zig fmt --check build.zig src
+
+  # ---------------------------------------------------------------------------
+  # Unit / integration / property / fuzz-corpus tests on every supported OS.
+  # ---------------------------------------------------------------------------
+  test:
+    name: Test (${{ matrix.os }}, Zig ${{ matrix.zig-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        zig-version: ['0.17.1']
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        zig-version: [ '0.17.1' ]
 
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-    - name: Setup Zig
-      uses: mlugg/setup-zig@v2
-      with:
-        version: ${{ matrix.zig-version }}
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ matrix.zig-version }}
 
-    - name: Verify Zig installation
-      run: zig version
+      - name: Verify Zig installation
+        run: zig version
 
-    - name: Constant-time lint (scripts/ct_lint.sh)
-      run: |
-        bash scripts/ct_lint.sh
+      - name: Build project
+        run: zig build
 
-    - name: Run tests
-      run: |
-        zig test src/test.zig
+      - name: Run tests (integration + property + fuzz corpus + perf guards)
+        run: zig build test --summary all
 
-    - name: Build project
-      run: zig build
+      - name: Generate API documentation
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          zig build docs
+          test -f zig-out/docs/api/index.html
 
-    - name: Run build tests
-      run: zig build test
+      - name: Run benchmarks (smoke)
+        if: matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        run: zig build bench
 
-    - name: Run benchmarks (zig build bench)
-      continue-on-error: true
-      run: |
-        if zig build bench; then
-          echo "✅ Benchmarks completed successfully"
-        else
-          echo "⚠️ Benchmarks failed, but continuing CI"
-        fi
+  # ---------------------------------------------------------------------------
+  # WASM targets: freestanding exports and the WASI build.
+  # ---------------------------------------------------------------------------
+  wasm:
+    name: WASM builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-    - name: Check code format
-      continue-on-error: true
-      run: |
-        if zig fmt --check build.zig src/; then
-          echo "✅ Code formatting check passed"
-        else
-          echo "⚠️ Code formatting issues found, but not failing CI"
-          echo "Run 'zig fmt build.zig src/' to fix formatting"
-        fi
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Build freestanding WASM (exports only)
+        run: |
+          rm -rf zig-out
+          zig build -Dtarget=wasm32-freestanding
+          test -f zig-out/bin/gm.wasm
+          # The benchmark harness needs std.Io.Threaded and must not be built here.
+          test ! -f zig-out/bin/bench.wasm
+          ls -la zig-out/bin
+
+      - name: Build WASI (CLI + library)
+        run: |
+          rm -rf zig-out
+          zig build -Dtarget=wasm32-wasi
+          test -f zig-out/bin/gm.wasm
+          ls -la zig-out/bin
+
+  # ---------------------------------------------------------------------------
+  # Code coverage with kcov.
+  # ---------------------------------------------------------------------------
+  coverage:
+    name: Coverage (kcov)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Install kcov
+        run: sudo apt-get update && sudo apt-get install -y kcov
+
+      - name: Run tests under kcov
+        run: zig build coverage
+
+      - name: Summarize coverage
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib
+          idx = pathlib.Path("coverage-out/index.json")
+          if idx.exists():
+              data = json.loads(idx.read_text())
+              print(f"kcov line coverage: {data.get('percent_covered', 'unknown')}%")
+          else:
+              print("kcov: index.json not found, see the uploaded artifact")
+          EOF
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-kcov
+          path: coverage-out
+          if-no-files-found: warn
+
+  # ---------------------------------------------------------------------------
+  # Memory-leak check with valgrind (system allocator view).
+  # ---------------------------------------------------------------------------
+  valgrind:
+    name: Leak check (valgrind)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
+
+      - name: Run allocator-heavy tests under valgrind
+        run: zig build valgrind
+
+  # ---------------------------------------------------------------------------
+  # Performance regression detection: compare the benchmark run with the last
+  # baseline captured on main on the same runner OS (kept in the Actions cache).
+  # ---------------------------------------------------------------------------
+  benchmark:
+    name: Benchmark regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Restore performance baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: bench-baseline.json
+          key: bench-baseline-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            bench-baseline-${{ runner.os }}-
+
+      - name: Build benchmarks
+        run: zig build -Doptimize=ReleaseFast
+
+      - name: Run benchmarks (JSON)
+        run: ./zig-out/bin/bench --json > bench-current.json
+
+      - name: Compare against baseline
+        run: python3 scripts/perf_check.py --current bench-current.json --baseline bench-baseline.json --threshold 1.5
+
+      - name: Store performance baseline
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: cp bench-current.json bench-baseline.json
+        # saved below under a fresh key so restore-keys picks the newest one
+
+      - name: Save performance baseline
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: bench-baseline.json
+          key: bench-baseline-${{ runner.os }}-${{ github.sha }}
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-json
+          path: bench-current.json

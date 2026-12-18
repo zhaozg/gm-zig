@@ -1,3 +1,18 @@
+//! SM2 key pairs: generation, SEC1 import/export and zeroization.
+//!
+//! ```zig
+//! const gmlib = @import("gmlib");
+//!
+//! var key_pair = try gmlib.sm2.KeyPair.generate(io);
+//! defer key_pair.zeroize(); // wipe the private key when done
+//!
+//! const sec1_uncompressed = key_pair.getPublicKeyUncompressed(); // 65 bytes
+//! const public_key = try gmlib.sm2.SM2.fromSec1(&sec1_uncompressed);
+//! ```
+//!
+//! Errors: `Error` (a subset of `GmError`), plus `std.crypto` errors from point
+//! decoding/validation.
+
 const std = @import("std");
 const crypto = std.crypto;
 const mem = std.mem;
