@@ -52,6 +52,7 @@ OpenSSL reads ours:
 | X.509 v3 certificate | `sm2.x509.CertificateBuilder` | parses and verifies (`openssl verify -CAfile ...`) | same ASN.1 |
 | PKCS#10 request | `sm2.x509.CsrBuilder` | `openssl req -verify` says OK | same ASN.1 |
 | CRL | `sm2.x509.Crl.parse` (read only) | `openssl ca -gencrl` fixtures parse and verify | same ASN.1 |
+| `subjectAltName` + hostname | `subjectAltNameValue`, `Certificate.verifyHostName` | same verdicts as `openssl verify -verify_hostname` / `-verify_ip` (`src/test/data/sm2_cert_san.der`) | — |
 
 Algorithm identifiers: `id-ecPublicKey` `1.2.840.10045.2.1` with the SM2 curve
 `1.2.156.10197.1.301`, and `SM2-with-SM3` `1.2.156.10197.1.501` for signatures.
@@ -131,5 +132,8 @@ Two encoding notes for SM9:
 - `src/test/zuc256_test.zig`, `src/test/zuc_modes_test.zig` — ZUC-256 draft
   vectors, GM/T 0001.2/0001.3 vectors.
 - `src/test/sm2_signature_test.zig` — the GM/T 0003.2 sample data.
+- `src/test/sm2_x509_test.zig` — OpenSSL certificates, CRLs and requests; the
+  hostname test asserts the same answers `openssl verify -verify_hostname` /
+  `-verify_ip` give for the SAN fixture.
 - `scripts/bench_gmssl_all.c`, `scripts/bench_gmssl_sm9.c` — C harnesses that
   build the same operations with GmSSL for side-by-side timing.

@@ -167,6 +167,7 @@
 - [x] Add certificate handling:
   - [x] X.509 certificate parsing (SM2-specific extensions) — `sm2.x509.Certificate.parse` + extension iterator
   - [x] Certificate generation — `sm2.x509.CertificateBuilder` (v3, extensions, SM2-with-SM3); verified by `openssl verify`
+  - [x] `subjectAltName` encoding (`subjectAltNameValue`) and hostname matching (`verifyHostName`, shared with `std.crypto.Certificate.Parsed.verifyHostName`)
   - [x] CRL parsing — `sm2.x509.Crl` (+ `isRevoked`, signature verification)
 - [x] Add PKCS#8 private key format (DER/PEM) — `sm2.keys.encodePrivateKeyDer/Pem`, `decodePrivateKeyDer/Pem` (byte-identical to OpenSSL)
 - [x] Add SPKI public key format (DER/PEM) — `sm2.keys.encodePublicKeyDer/Pem`, `decodePublicKeyDer/Pem`

@@ -35,6 +35,12 @@ SM9 batch verification with GmSSL cross-validation.
   `extKeyUsageValue`, `keyIdentifierValue`).
 - **SM9**: `sm9.standard.verifyBatch` verifies many signatures under one master
   public key, computing `e(P1, Ppub)` once per batch.
+- **`subjectAltName` support**: `x509.subjectAltNameValue` (`dns` / `ip`
+  entries, also usable through `ExtensionInput.Kind.subject_alt_name`) and
+  `Certificate.verifyHostName`, which matches as RFC 6125 prescribes and agrees
+  with `openssl verify -verify_hostname` / `-verify_ip`.
+- **X.509 SAN fixture** from OpenSSL (`src/test/data/sm2_cert_san.{der,pem}`)
+  backing the hostname tests.
 - **ASN.1 codecs**: `gmlib.der` (Reader/Builder, comptime OID encoding, DER
   time parsing/formatting) and `gmlib.pem` (RFC 7468).
 - **Interop tooling**: `scripts/sm9_gmssl_interop.sh` +
@@ -48,6 +54,15 @@ SM9 batch verification with GmSSL cross-validation.
 
 ### Changed
 
+- **DER and X.509 primitives now come from the standard library wherever it has
+  them**: `der.tag.*` identifiers are built from
+  `std.crypto.Certificate.der.Identifier`/`Tag`, `der.parseTime` delegates to
+  `std.crypto.Certificate.parseTime` (which now picks `UTCTime` vs
+  `GeneralizedTime` from the tag instead of the string length, and accepts
+  fractional seconds in `GeneralizedTime`), and `Certificate.verifyHostName`
+  reuses `std.crypto.Certificate.Parsed.verifyHostName`. `der.parseTime` takes
+  the `der.Element` instead of its content bytes for that dispatch, and the
+  duplicate civil-date arithmetic went away.
 - **SM4-GCM GHASH is table-driven**: a 4-bit Shoup table built in `init` and a
   `u128` polynomial representation replace the bit-at-a-time multiply
   (`SM4_GCM` no longer keeps an `h: [16]u8` field). GCM 64 KB seal went from

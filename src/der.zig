@@ -19,9 +19,28 @@
 //!
 //! Errors: decoding returns `error.InvalidEncoding` for malformed or
 //! unexpected input; encoding returns `error.OutOfMemory` only.
+//!
+//! # Relation to `std.crypto.Certificate`
+//!
+//! The identifier layout and the X.509 time decoder are taken from
+//! `std.crypto.Certificate`: every identifier octet below is built from
+//! `std.crypto.Certificate.der.Identifier`, and `parseTime` delegates to
+//! `std.crypto.Certificate.parseTime`, so the two agree byte for byte on tags
+//! and on the accepted `UTCTime` / `GeneralizedTime` syntax.
+//!
+//! The reader and the writer are this module's own because std has neither:
+//! `std.crypto.Certificate.parse` cannot read SM2 objects (its algorithm table
+//! has no SM2-with-SM3 entry) and `std.crypto.Certificate.der.Element.parse`
+//! trusts the length octets, so a truncated certificate would index out of
+//! bounds. `Reader` adds the DER minimal-length rule and the truncation check.
 
 const std = @import("std");
 const mem = std.mem;
+
+/// The standard library's certificate support, used for the DER identifier
+/// layout (`std.crypto.Certificate.der`) and the time decoder.
+const cert = std.crypto.Certificate;
+const cert_der = cert.der;
 
 /// Errors returned by the decoder.
 ///
@@ -32,42 +51,71 @@ pub const DecodeError = error{
 };
 
 /// Identifier octets used by the encoder.
+///
+/// Every value is a `std.crypto.Certificate.der.Identifier` bit-cast to the
+/// octet that goes on the wire, so the tag numbers, the primitive/constructed
+/// bit and the class bits come from the standard library rather than from
+/// numbers spelled out here.
 pub const tag = struct {
     /// `BOOLEAN`
-    pub const boolean: u8 = 0x01;
+    pub const boolean: u8 = universal(.boolean, .primitive);
     /// `INTEGER`
-    pub const integer: u8 = 0x02;
+    pub const integer: u8 = universal(.integer, .primitive);
     /// `BIT STRING`
-    pub const bit_string: u8 = 0x03;
+    pub const bit_string: u8 = universal(.bitstring, .primitive);
     /// `OCTET STRING`
-    pub const octet_string: u8 = 0x04;
+    pub const octet_string: u8 = universal(.octetstring, .primitive);
     /// `NULL`
-    pub const null_value: u8 = 0x05;
+    pub const null_value: u8 = universal(.null, .primitive);
     /// `OBJECT IDENTIFIER`
-    pub const oid: u8 = 0x06;
-    /// `UTF8String`
-    pub const utf8_string: u8 = 0x0c;
-    /// `PrintableString`
-    pub const printable_string: u8 = 0x13;
-    /// `IA5String`
-    pub const ia5_string: u8 = 0x16;
+    pub const oid: u8 = universal(.object_identifier, .primitive);
+    /// `UTF8String` (tag 12 — not named in `std.crypto.Certificate.der.Tag`)
+    pub const utf8_string: u8 = universal(unnamed(12), .primitive);
+    /// `PrintableString` (tag 19 — not named in `std.crypto.Certificate.der.Tag`)
+    pub const printable_string: u8 = universal(unnamed(19), .primitive);
+    /// `IA5String` (tag 22 — not named in `std.crypto.Certificate.der.Tag`)
+    pub const ia5_string: u8 = universal(unnamed(22), .primitive);
     /// `UTCTime`
-    pub const utc_time: u8 = 0x17;
+    pub const utc_time: u8 = universal(.utc_time, .primitive);
     /// `GeneralizedTime`
-    pub const generalized_time: u8 = 0x18;
+    pub const generalized_time: u8 = universal(.generalized_time, .primitive);
     /// `SEQUENCE` (`SEQUENCE OF`)
-    pub const sequence: u8 = 0x30;
+    pub const sequence: u8 = universal(.sequence, .constructed);
     /// `SET` (`SET OF`)
-    pub const set: u8 = 0x31;
+    pub const set: u8 = universal(.set, .constructed);
     /// Context-specific constructed tag `[n]`, for `n` in 0..30.
     pub fn context(n: u8) u8 {
-        return 0xa0 | n;
+        return @bitCast(cert_der.Identifier{
+            .tag = @fromBackingInt(@as(u5, @truncate(n))),
+            .pc = .constructed,
+            .class = .context_specific,
+        });
     }
     /// Context-specific primitive tag `[n]`, for `n` in 0..30.
     pub fn contextPrimitive(n: u8) u8 {
-        return 0x80 | n;
+        return @bitCast(cert_der.Identifier{
+            .tag = @fromBackingInt(@as(u5, @truncate(n))),
+            .pc = .primitive,
+            .class = .context_specific,
+        });
     }
 };
+
+/// A tag number `std.crypto.Certificate.der.Tag` does not name (the enum is
+/// non-exhaustive, so any 5-bit number is representable).
+fn unnamed(comptime n: u5) cert_der.Tag {
+    return @fromBackingInt(n);
+}
+
+/// Identifier octet of a universal-class tag.
+fn universal(comptime t: cert_der.Tag, comptime pc: cert_der.PC) u8 {
+    return identifier(t, pc, .universal);
+}
+
+/// Assemble an identifier octet from std's `Identifier` fields.
+fn identifier(comptime t: cert_der.Tag, comptime pc: cert_der.PC, comptime class: cert_der.Class) u8 {
+    return @bitCast(cert_der.Identifier{ .tag = t, .pc = pc, .class = class });
+}
 
 /// One decoded TLV.
 pub const Element = struct {
@@ -438,40 +486,32 @@ pub fn oidEql(content: []const u8, comptime dotted: []const u8) bool {
     return mem.eql(u8, content, oidContent(dotted));
 }
 
-/// Convert `YYMMDDHHMMSSZ` / `YYYYMMDDHHMMSSZ` ASCII time to a Unix timestamp
+/// Decode a DER `UTCTime` or `GeneralizedTime` element into a Unix timestamp
 /// (seconds since 1970-01-01T00:00:00Z).
 ///
-/// Errors: `InvalidEncoding` when the string is not a valid UTC time.
-pub fn parseTime(content: []const u8) DecodeError!i64 {
-    const is_utc = content.len == 13 or content.len == 15;
-    if (!is_utc) return error.InvalidEncoding;
-    var digits: [14]u8 = @splat(0);
-    const n = content.len - 1;
-    if (content[n] != 'Z') return error.InvalidEncoding;
-    for (content[0..n], 0..) |ch, i| {
-        if (ch < '0' or ch > '9') return error.InvalidEncoding;
-        digits[i] = ch - '0';
-    }
+/// The element's tag selects the time type, and the decoding itself is
+/// `std.crypto.Certificate.parseTime` — the same routine the standard
+/// library's own certificate checks use. That means `UTCTime` must be exactly
+/// `YYMMDDHHMMSSZ` (years 50..99 are 1950..1999, per RFC 5280 §4.1.2.5.1), and
+/// `GeneralizedTime` must start with `YYYYMMDDHHMMSS` (fractional seconds are
+/// tolerated, as std does).
+///
+/// Errors: `InvalidEncoding` when the element is not a time element or its
+/// content is not a valid time.
+pub fn parseTime(element: Element) DecodeError!i64 {
+    if (element.content.len > std.math.maxInt(u32)) return error.InvalidEncoding;
 
-    // RFC 5280 §4.1.2.5.1: UTCTime years 50..99 are 1950..1999.
-    const yy: i64 = digits[0] * 10 + digits[1];
-    const year: i64 = if (n == 12)
-        @as(i64, if (yy >= 50) 1900 else 2000) + yy
-    else
-        @as(i64, digits[0]) * 1000 + @as(i64, digits[1]) * 100 + digits[2] * 10 + digits[3];
+    // std reads the content through a `Certificate` buffer; wrap the element's
+    // content and point the element at all of it. The identifier octet maps
+    // directly onto std's `Identifier`.
+    const view: cert = .{ .buffer = element.content, .index = 0 };
+    const elem: cert_der.Element = .{
+        .identifier = @bitCast(element.id),
+        .slice = .{ .start = 0, .end = @intCast(element.content.len) },
+    };
 
-    const off: usize = if (n == 12) 2 else 4;
-    const month = digits[off] * 10 + digits[off + 1];
-    const day = digits[off + 2] * 10 + digits[off + 3];
-    const hour = digits[off + 4] * 10 + digits[off + 5];
-    const minute = digits[off + 6] * 10 + digits[off + 7];
-    const second = digits[off + 8] * 10 + digits[off + 9];
-
-    if (month < 1 or month > 12 or day < 1 or day > 31) return error.InvalidEncoding;
-    if (hour > 23 or minute > 59 or second > 60) return error.InvalidEncoding;
-
-    return daysFromCivil(year, month, day) * 86400 +
-        @as(i64, hour) * 3600 + @as(i64, minute) * 60 + @as(i64, second);
+    const seconds = cert.parseTime(view, elem) catch return error.InvalidEncoding;
+    return std.math.cast(i64, seconds) orelse error.InvalidEncoding;
 }
 
 /// Format a Unix timestamp as the DER time string X.509 wants: UTCTime up to
@@ -499,20 +539,6 @@ pub fn formatTime(buf: *[15]u8, timestamp: i64) []const u8 {
     return std.fmt.bufPrint(buf[0..15], "{d:0>4}{d:0>2}{d:0>2}{d:0>2}{d:0>2}{d:0>2}Z", .{
         @as(u32, @intCast(civil.year)), civil.month, civil.day, hour, minute, second,
     }) catch unreachable;
-}
-
-/// Days since 1970-01-01 for a proleptic Gregorian date (Howard Hinnant's
-/// algorithm).
-fn daysFromCivil(year: i64, month: usize, day: usize) i64 {
-    var y = year;
-    const m: i64 = @intCast(month);
-    y -= if (m <= 2) 1 else 0;
-    const era = @divFloor(y, 400);
-    const yoe = y - era * 400; // [0, 399]
-    const mp = @mod(m + 9, 12); // [0, 11], March = 0
-    const doy = @divTrunc(153 * mp + 2, 5) + @as(i64, @intCast(day)) - 1; // [0, 365]
-    const doe = yoe * 365 + @divTrunc(yoe, 4) - @divTrunc(yoe, 100) + doy;
-    return era * 146097 + doe - 719468;
 }
 
 const Civil = struct { year: i64, month: u32, day: u32 };
@@ -584,15 +610,40 @@ test "DER: rejects malformed input" {
     try std.testing.expectError(error.InvalidEncoding, r2.finish());
 }
 
+/// Wrap an ASCII time string in the TLV its tag implies and decode it back.
+fn timeRoundTrip(timestamp: i64) !void {
+    var buf: [15]u8 = undefined;
+    const text = formatTime(&buf, timestamp);
+    const id = if (text.len == 13) tag.utc_time else tag.generalized_time;
+
+    var b = Builder.init(std.testing.allocator);
+    defer b.deinit();
+    try b.tlv(id, text);
+    const encoded = try b.toOwnedSlice();
+    defer std.testing.allocator.free(encoded);
+
+    var r = Reader.init(encoded);
+    try std.testing.expectEqual(timestamp, try parseTime(try r.next()));
+}
+
 test "DER: time round-trip" {
     var buf: [15]u8 = undefined;
     try std.testing.expectEqualStrings("261218120000Z", formatTime(&buf, 1797_595_200));
-    try std.testing.expectEqual(@as(i64, 1797_595_200), try parseTime("261218120000Z"));
+    try timeRoundTrip(1797_595_200);
+    try std.testing.expectEqualStrings("20500101000000Z", formatTime(&buf, 2_524_608_000)); // 2050-01-01
+    try timeRoundTrip(2_524_608_000);
+    try timeRoundTrip(0);
 
-    const gen = formatTime(&buf, 2_524_608_000); // 2050-01-01T00:00:00Z
-    try std.testing.expectEqualStrings("20500101000000Z", gen);
-    try std.testing.expectEqual(@as(i64, 2_524_608_000), try parseTime(gen));
-
-    try std.testing.expectEqual(@as(i64, 0), try parseTime("700101000000Z"));
-    try std.testing.expectError(error.InvalidEncoding, parseTime("not a time"));
+    // The tag decides which time type is decoded, as in std.
+    var utc = Reader.init(&[_]u8{ tag.utc_time, 13 } ++ "261218120000Z".*);
+    try std.testing.expectEqual(@as(i64, 1797_595_200), try parseTime(try utc.next()));
+    // A UTCTime content in a GeneralizedTime element is too short for std.
+    var gen = Reader.init(&[_]u8{ tag.generalized_time, 13 } ++ "261218120000Z".*);
+    try std.testing.expectError(error.InvalidEncoding, parseTime(try gen.next()));
+    // Not a time tag at all.
+    var wrong = Reader.init(&[_]u8{ tag.octet_string, 13 } ++ "261218120000Z".*);
+    try std.testing.expectError(error.InvalidEncoding, parseTime(try wrong.next()));
+    // Garbage content.
+    var bad = Reader.init(&[_]u8{ tag.utc_time, 10 } ++ "not a time".*);
+    try std.testing.expectError(error.InvalidEncoding, parseTime(try bad.next()));
 }

@@ -311,7 +311,12 @@ fn fuzzDerPem(_: void, smith: *testing.Smith) anyerror!void {
 
     // Certificate / CRL / CSR / key parsers: no crash, no leak, and if it
     // parses the signature check just reports false.
-    _ = gmlib.sm2.x509.Certificate.parse(input) catch {};
+    if (gmlib.sm2.x509.Certificate.parse(input)) |cert| {
+        // A malformed subjectAltName must be reported, never walked past the
+        // end of the buffer (std's SAN iteration is unchecked).
+        _ = cert.verifyHostName(input) catch {};
+        _ = cert.verify(input) catch {};
+    } else |_| {}
     _ = gmlib.sm2.x509.Crl.parse(input) catch {};
     _ = gmlib.sm2.x509.Csr.parse(input) catch {};
 

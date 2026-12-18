@@ -9,6 +9,13 @@
 //!     -subj "/C=CN/O=GM-Zig Test/CN=gm-zig test cert" -out sm2_cert.pem
 //! openssl req -new -key sm2_pkcs8.pem -sm3 -subj "/C=CN/O=GM-Zig Test/CN=csr example"
 //! openssl ca -gencrl ...              # with the same key as the CA key
+//! # certificate with a subjectAltName, for the hostname checks
+//! openssl req -new -x509 -key sm2_pkcs8.pem -sm3 -days 365 \
+//!     -subj "/C=CN/O=GM-Zig Test/CN=san example" \
+//!     -addext "subjectAltName=DNS:san.example.test,DNS:*.wild.example.test,IP:192.0.2.10,IP:2001:db8::1" \
+//!     -out sm2_cert_san.pem
+//! openssl verify -CAfile sm2_cert_san.pem -verify_hostname san.example.test sm2_cert_san.pem
+//! openssl verify -CAfile sm2_cert_san.pem -verify_ip 192.0.2.10 sm2_cert_san.pem
 //! ```
 //!
 //! so parsing, signature verification and our own encoders are all checked
@@ -28,6 +35,7 @@ const cert_pem_fixture = @embedFile("data/sm2_cert.pem");
 const csr_fixture = @embedFile("data/sm2_csr.der");
 const crl_empty_fixture = @embedFile("data/sm2_crl_empty.der");
 const crl_revoked_fixture = @embedFile("data/sm2_crl_revoked.der");
+const cert_san_fixture = @embedFile("data/sm2_cert_san.der");
 
 /// `n` bytes, each equal to `value`.
 fn filled(comptime n: usize, comptime value: u8) [n]u8 {
@@ -335,4 +343,127 @@ test "keys: PKCS#8 fixture decodes to the same key as the certificate" {
     try testing.expectEqualSlices(u8, &ca_public_key, decoded.public_key);
     try testing.expectEqualSlices(u8, cert.subject_public_key, decoded.public_key);
     try testing.expectEqualSlices(u8, &ca_private_key, &decoded.private_key);
+}
+
+test "Certificate: hostname matching agrees with `openssl verify`" {
+    const cert = try x509.Certificate.parse(cert_san_fixture);
+
+    // `openssl verify -verify_hostname` says OK for these three.
+    try testing.expect(try cert.verifyHostName("san.example.test"));
+    try testing.expect(try cert.verifyHostName("node.wild.example.test"));
+    // `openssl verify -verify_ip 192.0.2.10` says OK.
+    try testing.expect(try cert.verifyHostName("192.0.2.10"));
+    try testing.expect(try cert.verifyHostName("2001:db8::1"));
+
+    // `openssl verify -verify_hostname other.test` fails with
+    // "hostname mismatch" — and so does this, even though the CN is present.
+    try testing.expect(!try cert.verifyHostName("other.test"));
+    try testing.expect(!try cert.verifyHostName("wild.example.test"));
+    try testing.expect(!try cert.verifyHostName("a.b.wild.example.test"));
+    try testing.expect(!try cert.verifyHostName("192.0.2.11"));
+    try testing.expectEqualStrings("san example", x509.commonName(cert.subject).?);
+}
+
+test "Certificate: hostname matching follows the subjectAltName" {
+    const allocator = testing.allocator;
+    var ca = try kp.KeyPair.fromPrivateKey(ca_private_key);
+    defer ca.deinit();
+
+    const name = try x509.encodeName(allocator, &.{
+        .{ .kind = .common_name, .value = "fallback.example.test" },
+    });
+    defer allocator.free(name);
+
+    const san = try x509.subjectAltNameValue(allocator, &.{
+        .{ .dns = "sigil.example.test" },
+        .{ .dns = "*.wild.example.test" },
+        .{ .ip = &[_]u8{ 192, 0, 2, 10 } },
+        .{ .ip = &[_]u8{ 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 } },
+    });
+    defer allocator.free(san);
+
+    const builder = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = &[_]u8{0x2a},
+        .issuer = name,
+        .subject = name,
+        .not_before = 1_797_595_200,
+        .not_after = 1_829_131_200,
+        .extensions = &.{
+            .{ .kind = .subject_alt_name, .value = san },
+        },
+    };
+    const cert_der = try builder.toDer(testing.io, ca);
+    defer allocator.free(cert_der);
+    const cert = try x509.Certificate.parse(cert_der);
+
+    // The SAN entries win over the common name (RFC 6125).
+    try testing.expect(try cert.verifyHostName("sigil.example.test"));
+    try testing.expect(try cert.verifyHostName("SIGIL.example.TEST")); // case-insensitive
+    try testing.expect(try cert.verifyHostName("node.wild.example.test"));
+    try testing.expect(try cert.verifyHostName("192.0.2.10"));
+    try testing.expect(try cert.verifyHostName("2001:db8::1"));
+
+    // The CN is only used when there is no SAN at all, so it must not match.
+    try testing.expect(!try cert.verifyHostName("fallback.example.test"));
+    // A wildcard covers exactly one label, never the apex or two labels.
+    try testing.expect(!try cert.verifyHostName("wild.example.test"));
+    try testing.expect(!try cert.verifyHostName("a.b.wild.example.test"));
+    try testing.expect(!try cert.verifyHostName("sigil.example.test.evil.test"));
+    try testing.expect(!try cert.verifyHostName("192.0.2.11"));
+    try testing.expect(!try cert.verifyHostName(""));
+
+    // Without a subjectAltName the common name is what is checked.
+    const cn_only_builder = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = &[_]u8{0x2b},
+        .issuer = name,
+        .subject = name,
+        .not_before = 1_797_595_200,
+        .not_after = 1_829_131_200,
+    };
+    const cn_der = try cn_only_builder.toDer(testing.io, ca);
+    defer allocator.free(cn_der);
+    const cn_cert = try x509.Certificate.parse(cn_der);
+    try testing.expect(try cn_cert.verifyHostName("fallback.example.test"));
+    try testing.expect(!try cn_cert.verifyHostName("other.example.test"));
+}
+
+test "Certificate: a malformed subjectAltName is rejected, not walked" {
+    const allocator = testing.allocator;
+    var ca = try kp.KeyPair.fromPrivateKey(ca_private_key);
+    defer ca.deinit();
+    const name = try x509.encodeName(allocator, &.{.{ .kind = .common_name, .value = "x" }});
+    defer allocator.free(name);
+
+    // A GeneralNames SEQUENCE whose child claims more bytes than exist.
+    const broken = [_]u8{ 0x30, 0x04, 0x82, 0x05, 'a', 'b' };
+    const builder = x509.CertificateBuilder{
+        .allocator = allocator,
+        .serial = &[_]u8{0x2c},
+        .issuer = name,
+        .subject = name,
+        .not_before = 1_797_595_200,
+        .not_after = 1_829_131_200,
+        .extensions = &.{.{ .kind = .subject_alt_name, .value = &broken }},
+    };
+    const cert_der = try builder.toDer(testing.io, ca);
+    defer allocator.free(cert_der);
+    const cert = try x509.Certificate.parse(cert_der);
+
+    // Our bounds-checked reader refuses it before std walks the entries.
+    try testing.expectError(error.InvalidEncoding, cert.verifyHostName("abc"));
+}
+
+test "subjectAltNameValue: entry validation" {
+    const allocator = testing.allocator;
+    try testing.expectError(error.InvalidInput, x509.subjectAltNameValue(allocator, &.{}));
+    // An IP entry must be 4 or 16 octets.
+    try testing.expectError(error.InvalidLength, x509.subjectAltNameValue(allocator, &.{
+        .{ .ip = &[_]u8{ 192, 0, 2 } },
+    }));
+    // The encoding itself is a SEQUENCE of context-specific entries.
+    const san = try x509.subjectAltNameValue(allocator, &.{.{ .dns = "a.test" }});
+    defer allocator.free(san);
+    try testing.expectEqualSlices(u8, &[_]u8{ 0x30, 0x08, 0x82, 0x06 } ++ "a.test".*, san);
 }

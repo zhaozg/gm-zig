@@ -167,6 +167,21 @@ with the empty SM2 identity, which is what OpenSSL uses for X.509 — see
 [interop.md](interop.md)). CRLs (`x509.Crl`) and PKCS#10 requests
 (`x509.CsrBuilder`) follow the same pattern.
 
+Add a `subjectAltName` when the certificate names hosts, and check a peer with
+`verifyHostName` (the matching is `std.crypto.Certificate.Parsed.verifyHostName`,
+so it agrees with `openssl verify -verify_hostname`):
+
+```zig
+const san = try x509.subjectAltNameValue(allocator, &.{
+    .{ .dns = "api.example.test" },
+    .{ .dns = "*.internal.example.test" },
+    .{ .ip = &[_]u8{ 192, 0, 2, 10 } },
+});
+defer allocator.free(san);
+// ... pass `.{ .kind = .subject_alt_name, .value = san }` in `.extensions`
+const matches = try cert.verifyHostName("api.example.test"); // true
+```
+
 ## 4. Rules of thumb
 
 - **`io` is only for randomness.** `KeyPair.generate`, `sign`, `encrypt`,

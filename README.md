@@ -48,6 +48,7 @@ The code uses Zig's compile-time checks and, in authentication paths, constant-t
   - Key pair generation and encoding helpers
   - PKCS#8 private keys and SPKI public keys (DER/PEM, byte-compatible with OpenSSL)
   - X.509 v3 certificates and PKCS#10 requests (build, parse, verify), CRL parsing
+  - `subjectAltName` / hostname matching (`verifyHostName`, RFC 6125), shared with `std.crypto.Certificate`
   - SM2-with-SM3 (`1.2.156.10197.1.501`), interoperable with OpenSSL and GmSSL
 
 - **🔗 SM3 Cryptographic Hash Function**

@@ -63,7 +63,11 @@ src/
   `std.Io.random` (enforced by `scripts/security_lint.sh`).
 - **`der.zig` and `pem.zig` are codecs with no library dependencies.**
   `sm2/keys.zig` and `sm2/x509.zig` build on them (they add the SM2 OIDs and
-  signatures); nothing in `sm3`/`sm4`/`zuc`/`sm9` uses them.
+  signatures); nothing in `sm3`/`sm4`/`zuc`/`sm9` uses them. `der.zig` and
+  `sm2/x509.zig` take their DER identifier octets, time decoding and hostname
+  matching from `std.crypto.Certificate` (`der.Identifier`,
+  `parseTime`, `Parsed.verifyHostName`) and keep only what std lacks: a
+  bounds-checked reader, an encoder and SM2-specific structure parsing.
 - **`sm2/` and `sm9/` are self-contained stacks.** `sm2/utils.zig` needs SM3,
   `sm9/hash.zig` needs SM3; nothing in `sm3`, `sm4`, `zuc` depends on the
   public-key modules.

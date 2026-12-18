@@ -21,6 +21,19 @@
 //! const encoded = try builder.toDer(io, key_pair);
 //! ```
 //!
+//! # Relation to `std.crypto.Certificate`
+//!
+//! The DER primitives come from `src/der.zig`, which builds its identifier
+//! octets on `std.crypto.Certificate.der.Identifier` and decodes `UTCTime` /
+//! `GeneralizedTime` with `std.crypto.Certificate.parseTime`. Hostname
+//! matching (`Certificate.verifyHostName`) is
+//! `std.crypto.Certificate.Parsed.verifyHostName`.
+//!
+//! The structural parsing and the signing stay here because std cannot read
+//! SM2 objects: `std.crypto.Certificate.parse` has no SM2-with-SM3 entry in its
+//! algorithm table, and `std.crypto.Certificate.der.Element.parse` trusts the
+//! length octets (the readers here bounds-check instead).
+//!
 //! Errors: `InvalidEncoding` for malformed or unexpected DER,
 //! `InvalidLength`, `InvalidInput`, `OutOfMemory`, and the SM2 curve errors
 //! (`IdentityElement`, `NonCanonical`, `NotSquare`, `InvalidPoint`).
@@ -35,6 +48,11 @@ const keys = @import("keys.zig");
 const kp = @import("keypair.zig");
 const signature = @import("signature.zig");
 const SM2 = @import("group.zig").SM2;
+
+/// std's certificate support: used for `Parsed.verifyHostName` and for the
+/// `der.Element.Slice` offsets that view needs.
+const std_cert = std.crypto.Certificate;
+const cert_der = std_cert.der;
 
 /// `SM2-with-SM3` signature algorithm (GM/T 0091, OID `1.2.156.10197.1.501`).
 pub const oid_sm2_with_sm3 = "1.2.156.10197.1.501";
@@ -52,6 +70,8 @@ pub const oid_state = "2.5.4.8";
 pub const oid_organization = "2.5.4.10";
 /// `organizationalUnitName` attribute (`2.5.4.11`).
 pub const oid_organizational_unit = "2.5.4.11";
+/// `subjectAltName` extension (`2.5.29.17`).
+pub const oid_subject_alt_name = "2.5.29.17";
 /// `basicConstraints` extension (`2.5.29.19`).
 pub const oid_basic_constraints = "2.5.29.19";
 /// `keyUsage` extension (`2.5.29.15`).
@@ -215,9 +235,9 @@ pub const Certificate = struct {
         const validity = try tf.nextTag(der.tag.sequence);
         var vf = validity.reader();
         const not_before_el = try vf.next();
-        const not_before = try der.parseTime(not_before_el.content);
+        const not_before = try der.parseTime(not_before_el);
         const not_after_el = try vf.next();
-        const not_after = try der.parseTime(not_after_el.content);
+        const not_after = try der.parseTime(not_after_el);
         try vf.finish();
 
         const subject = (try tf.nextTag(der.tag.sequence)).raw;
@@ -286,6 +306,55 @@ pub const Certificate = struct {
     pub fn isSelfSigned(self: Certificate) bool {
         return mem.eql(u8, self.issuer, self.subject);
     }
+
+    /// Check `host_name` against the names in the certificate.
+    ///
+    /// The matching is std's (`std.crypto.Certificate.Parsed.verifyHostName`):
+    /// the `subjectAltName` `dNSName` entries (case-insensitive, `*` allowed in
+    /// the left-most label only) and `iPAddress` entries are tried, and the
+    /// subject `commonName` is used only when the certificate carries no
+    /// `subjectAltName` at all — the RFC 6125 order.
+    ///
+    /// Only names are checked; use `verify` for the signature and compare
+    /// `not_before` / `not_after` with the current time yourself.
+    ///
+    /// Returns `false` when no name matches. Errors: `InvalidEncoding` when the
+    /// `subjectAltName` extension is not well-formed DER.
+    pub fn verifyHostName(self: Certificate, host_name: []const u8) Error!bool {
+        var san_value: []const u8 = "";
+        var it = self.extensions();
+        while (try it.next()) |ext| {
+            if (der.oidEql(ext.oid, oid_subject_alt_name)) {
+                san_value = ext.value;
+                break;
+            }
+        }
+        // std's SAN walk trusts the length octets, so check them here first.
+        try validateGeneralNames(san_value);
+
+        // Only `verifyHostName` runs on this view, so the signature and key
+        // fields are placeholders — std has no SM2-with-SM3 verifier.
+        const parsed = std_cert.Parsed{
+            .certificate = .{ .buffer = self.raw, .index = 0 },
+            .issuer_slice = .empty,
+            .subject_slice = .empty,
+            .common_name_slice = try sliceIn(self.raw, commonName(self.subject) orelse ""),
+            .signature_slice = .empty,
+            .signature_algorithm = .sha256WithRSAEncryption,
+            .pub_key_algo = .{ .rsaEncryption = {} },
+            .pub_key_slice = .empty,
+            .message_slice = .empty,
+            .subject_alt_name_slice = try sliceIn(self.raw, san_value),
+            .validity = .{ .not_before = 0, .not_after = 0 },
+            .version = .v3,
+        };
+
+        parsed.verifyHostName(host_name) catch |err| switch (err) {
+            error.CertificateHostMismatch => return false,
+            error.CertificateFieldHasInvalidLength => return error.InvalidEncoding,
+        };
+        return true;
+    }
 };
 
 /// A revoked certificate entry of a CRL.
@@ -308,7 +377,7 @@ pub const RevokedIterator = struct {
         const entry = try self.reader.nextTag(der.tag.sequence);
         var f = entry.reader();
         const serial = try f.nextContent(der.tag.integer);
-        const date = try der.parseTime((try f.next()).content);
+        const date = try der.parseTime(try f.next());
         return RevokedCertificate{ .serial = serial, .revocation_date = date };
     }
 };
@@ -368,7 +437,7 @@ pub const Crl = struct {
 
         const issuer = (try tf.nextTag(der.tag.sequence)).raw;
         const this_update_el = try tf.next();
-        const this_update = try der.parseTime(this_update_el.content);
+        const this_update = try der.parseTime(this_update_el);
 
         var next_update: ?i64 = null;
         var revoked_raw: []const u8 = "";
@@ -378,7 +447,7 @@ pub const Crl = struct {
             el = try tf.next();
             switch (el.id) {
                 der.tag.utc_time, der.tag.generalized_time => {
-                    next_update = try der.parseTime(el.content);
+                    next_update = try der.parseTime(el);
                 },
                 der.tag.sequence => {
                     revoked_raw = el.content;
@@ -679,6 +748,8 @@ pub const ExtensionInput = struct {
         authority_key_identifier,
         /// `cRLNumber`
         crl_number,
+        /// `subjectAltName` (see `subjectAltNameValue`)
+        subject_alt_name,
     };
 
     /// The DER content octets of the extension OID.
@@ -690,9 +761,40 @@ pub const ExtensionInput = struct {
             .subject_key_identifier => der.oidContent(oid_subject_key_identifier),
             .authority_key_identifier => der.oidContent(oid_authority_key_identifier),
             .crl_number => der.oidContent(oid_crl_number),
+            .subject_alt_name => der.oidContent(oid_subject_alt_name),
         };
     }
 };
+
+/// One entry of a `subjectAltName` extension.
+pub const SubjectAltName = union(enum) {
+    /// A DNS name: `dNSName` (`[2]` with IA5String content).
+    dns: []const u8,
+    /// An IP address in network byte order: `iPAddress` (`[7]`), 4 or 16
+    /// octets.
+    ip: []const u8,
+};
+
+/// Build the DER value of a `subjectAltName` extension (a `GeneralNames`
+/// `SEQUENCE` of the given entries).
+///
+/// Errors: `InvalidInput` when `names` is empty, `InvalidLength` when an `ip`
+/// entry is not 4 or 16 octets, `OutOfMemory`.
+pub fn subjectAltNameValue(allocator: std.mem.Allocator, names: []const SubjectAltName) (std.mem.Allocator.Error || error{ InvalidInput, InvalidLength })![]u8 {
+    if (names.len == 0) return error.InvalidInput;
+    var b = der.Builder.init(allocator);
+    defer b.deinit();
+    const start = b.mark();
+    for (names) |name| switch (name) {
+        .dns => |dns_name| try b.tlv(der.tag.contextPrimitive(2), dns_name),
+        .ip => |ip| {
+            if (ip.len != 4 and ip.len != 16) return error.InvalidLength;
+            try b.tlv(der.tag.contextPrimitive(7), ip);
+        },
+    };
+    try b.end(start, der.tag.sequence);
+    return b.toOwnedSlice();
+}
 
 /// Build the DER value of a `subjectKeyIdentifier` / `authorityKeyIdentifier`
 /// key identifier extension body (`OCTET STRING` of the 20-byte key id).
@@ -971,4 +1073,40 @@ fn serialEql(a: []const u8, b: []const u8) bool {
     while (x.len > 1 and x[0] == 0) x = x[1..];
     while (y.len > 1 and y[0] == 0) y = y[1..];
     return mem.eql(u8, x, y);
+}
+
+/// Express `part` — a sub-slice of `raw` — the way std addresses bytes:
+/// `std.crypto.Certificate.Parsed` stores `{ start, end }` offsets into one
+/// certificate buffer.
+///
+/// Errors: `InvalidEncoding` when `part` does not lie inside `raw`.
+fn sliceIn(raw: []const u8, part: []const u8) Error!cert_der.Element.Slice {
+    if (raw.len > std.math.maxInt(u32)) return error.InvalidEncoding;
+    if (part.len == 0) return .empty;
+    const base = @intFromPtr(raw.ptr);
+    const start = @intFromPtr(part.ptr);
+    if (start < base) return error.InvalidEncoding;
+    const offset = start - base;
+    if (offset > raw.len or part.len > raw.len - offset) return error.InvalidEncoding;
+    return .{ .start = @intCast(offset), .end = @intCast(offset + part.len) };
+}
+
+/// Walk a `subjectAltName` value with the bounds-checked reader.
+///
+/// `std.crypto.Certificate.Parsed.verifyHostName` iterates the `GeneralName`
+/// entries with `std.crypto.Certificate.der.Element.parse`, which takes the
+/// length octets at face value; a malformed extension could therefore make it
+/// index past the buffer. Checking the shape here first keeps std's walk in
+/// bounds. An empty value means "no `subjectAltName`", which std treats as
+/// "fall back to the common name".
+///
+/// Errors: `InvalidEncoding` when the value is not a `SEQUENCE` of well-formed
+/// TLVs.
+fn validateGeneralNames(value: []const u8) Error!void {
+    if (value.len == 0) return;
+    var r = der.Reader.init(value);
+    const names = r.nextTag(der.tag.sequence) catch return error.InvalidEncoding;
+    r.finish() catch return error.InvalidEncoding;
+    var it = names.reader();
+    while (!it.atEnd()) _ = it.next() catch return error.InvalidEncoding;
 }

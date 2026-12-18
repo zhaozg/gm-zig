@@ -30,6 +30,7 @@ reference implementation), ☑️ implemented and covered by self-consistency te
 | RFC 5280 | X.509 v3 certificate generation | `sm2/x509.zig` `CertificateBuilder` | ✅ | parse-back, extension round-trip, signature verified by us and by OpenSSL |
 | RFC 5280 | CRL parse | `sm2/x509.zig` `Crl` | ✅ | OpenSSL CRLs (empty and with a revoked entry) parse, verify, `isRevoked` |
 | RFC 2986 | PKCS#10 certificate request | `sm2/x509.zig` `Csr`, `CsrBuilder` | ✅ | OpenSSL CSR parses and verifies; ours passes `openssl req -verify` |
+| RFC 6125 | SM2 certificate hostname matching | `sm2/x509.zig` `Certificate.verifyHostName` | ✅ | agrees with `openssl verify -verify_hostname` / `-verify_ip` on the SAN fixture (exact, wildcard, IP, mismatch) |
 | ITU-T X.690 | DER, PEM (RFC 7468) | `der.zig`, `pem.zig` | ☑️ | round-trips, malformed-input rejection, fuzz harnesses |
 | IEEE 1619 | SM4-XTS | `sm4.zig` `SM4_XTS` | ☑️ | "SM4-XTS mode encryption and decryption", "different tweaks" |
 | GM/T 0001-2012 | ZUC-128 keystream | `zuc.zig` | ✅ | "ZUC-128 standard test vector 1/2/3" |
@@ -47,6 +48,29 @@ reference implementation), ☑️ implemented and covered by self-consistency te
 | GM/T 0044-2016 | SM9 key agreement | `sm9/standard.zig` | ☑️ | "SM9 standard key agreement derives the same key" |
 | GM/T 0044-2016 | SM9 key extraction / KDF | `sm9/standard.zig`, `sm9/hash.zig` | ✅ | covered through the signature/encryption vectors; KDF all-zero rejection |
 | — | BN254 pairing (R-ate) | `sm9/pairing_bn.zig`, `sm9/bn.zig` | ✅ | pairing bilinearity, Frobenius, and the external SM9 vectors above |
+
+## Standard-library reuse (`std.crypto.Certificate`)
+
+Where the standard library already has the primitive, it is used rather than
+re-implemented:
+
+| Piece | Taken from std |
+|---|---|
+| DER identifier octets (`der.tag.*`) | `std.crypto.Certificate.der.Identifier` / `Tag` / `PC` / `Class`, bit-cast to the octet on the wire |
+| `UTCTime` / `GeneralizedTime` decoding (`der.parseTime`) | `std.crypto.Certificate.parseTime` — the tag selects the time type, `UTCTime` must be 13 bytes, fractional seconds in `GeneralizedTime` are tolerated |
+| Hostname matching (`Certificate.verifyHostName`) | `std.crypto.Certificate.Parsed.verifyHostName` (RFC 6125 exact/wildcard matching, `iPAddress`, common-name fallback) |
+
+What stays in this library, and why:
+
+- **The DER reader and writer.** std has no encoder, and
+  `std.crypto.Certificate.der.Element.parse` takes the length octets at face
+  value — a truncated certificate would index out of bounds. `der.Reader`
+  enforces the DER minimal-length rule and the truncation check, and that is
+  also what keeps std's SAN walk in bounds (`validateGeneralNames` runs first).
+- **Certificate / CRL / CSR parsing and signing.**
+  `std.crypto.Certificate.parse` has no SM2-with-SM3 entry in its algorithm
+  table, so it cannot read SM2 certificates at all; the structure walk, the
+  signature checks and the encoders are SM2-specific.
 
 ## Boundary and rejection coverage
 
