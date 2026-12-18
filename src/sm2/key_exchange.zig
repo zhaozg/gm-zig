@@ -5,6 +5,7 @@ const SM2 = @import("group.zig").SM2;
 const SM3 = @import("../sm3.zig").SM3;
 const utils = @import("utils.zig");
 const secure = @import("../secure.zig");
+const IdentityElementError = std.crypto.errors.IdentityElementError;
 
 /// SM2 Key Exchange Protocol implementation
 /// Based on GM/T 0003.3-2012 standard
@@ -13,6 +14,23 @@ pub const Role = enum {
     initiator,
     responder,
 };
+
+/// Errors returned by the SM2 key exchange API.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`;
+/// this set is a subset of it.
+pub const Error = error{
+    /// The context's role does not match the operation (for example calling
+    /// `keyExchangeResponder` on an initiator context).
+    InvalidRole,
+    /// A public/ephemeral key is the identity element, or the shared point
+    /// collapsed to it.
+    IdentityElement,
+    /// `key_length == 0`; the KDF rejects a zero-length output.
+    InvalidLength,
+    /// A private key or ephemeral scalar is not a canonical scalar (>= n).
+    NonCanonical,
+} || std.mem.Allocator.Error;
 
 /// Key exchange context for a participant
 pub const KeyExchangeContext = struct {
@@ -24,16 +42,21 @@ pub const KeyExchangeContext = struct {
     ephemeral_public: SM2, // Ephemeral public key RA or RB
 
     /// Initialize key exchange context
+    ///
+    /// Generates a fresh ephemeral key pair and stores the long-term key copy.
+    ///
+    /// Errors: `IdentityElement` if the new ephemeral scalar multiplied by `G`
+    /// gave the identity element (probability about 2^-256).
     pub fn init(
         io: std.Io,
         role: Role,
         private_key: [32]u8,
         public_key: SM2,
         user_id: []const u8,
-    ) KeyExchangeContext {
+    ) IdentityElementError!KeyExchangeContext {
         // Generate ephemeral key pair
         const ephemeral_private = SM2.scalar.random(io, .big);
-        const ephemeral_public = SM2.basePoint.mul(ephemeral_private, .big) catch unreachable;
+        const ephemeral_public = try SM2.basePoint.mul(ephemeral_private, .big);
 
         return KeyExchangeContext{
             .role = role,
@@ -46,11 +69,15 @@ pub const KeyExchangeContext = struct {
     }
 
     /// Get ephemeral public key in uncompressed format
+    ///
+    /// Errors: none.
     pub fn getEphemeralPublicKey(self: KeyExchangeContext) [65]u8 {
         return self.ephemeral_public.toUncompressedSec1();
     }
 
     /// Get ephemeral public key coordinates
+    ///
+    /// Errors: none.
     pub fn getEphemeralCoordinates(self: KeyExchangeContext) struct { x: [32]u8, y: [32]u8 } {
         const coords = self.ephemeral_public.affineCoordinates();
         return .{
@@ -60,6 +87,8 @@ pub const KeyExchangeContext = struct {
     }
 
     /// Clear the long-term and ephemeral private keys held by the context.
+    ///
+    /// Errors: none.
     pub fn deinit(self: *KeyExchangeContext) void {
         secure.zeroValue([32]u8, &self.private_key);
         secure.zeroValue([32]u8, &self.ephemeral_private);
@@ -71,6 +100,11 @@ pub const KeyExchangeResult = struct {
     shared_key: []u8,
     key_confirmation: ?[32]u8 = null,
 
+    /// Clear and release the shared key. Call this when the key is no longer
+    /// needed so the buffer does not go back to the allocator with key
+    /// material still in it.
+    ///
+    /// Errors: none.
     pub fn deinit(self: KeyExchangeResult, allocator: std.mem.Allocator) void {
         secure.zero(self.shared_key);
         allocator.free(self.shared_key);
@@ -79,6 +113,10 @@ pub const KeyExchangeResult = struct {
 
 /// Perform SM2 key exchange as initiator (Step 1)
 /// Returns the ephemeral public key to send to responder
+///
+/// Errors: `InvalidRole` (context is a responder), `IdentityElement` (peer
+/// public/ephemeral key is the identity or the shared point collapsed to it),
+/// `InvalidLength` (`key_length == 0`), `NonCanonical`, `OutOfMemory`.
 pub fn keyExchangeInitiator(
     allocator: std.mem.Allocator,
     context: *KeyExchangeContext,
@@ -87,7 +125,7 @@ pub fn keyExchangeInitiator(
     responder_user_id: []const u8,
     key_length: usize,
     with_confirmation: bool,
-) !KeyExchangeResult {
+) Error!KeyExchangeResult {
     if (context.role != .initiator) return error.InvalidRole;
 
     // Step 1: Verify responder's public keys are valid
@@ -133,7 +171,7 @@ pub fn keyExchangeInitiator(
 
     if (with_confirmation) {
         // Compute key confirmation value
-        result.key_confirmation = try computeKeyConfirmation(
+        result.key_confirmation = computeKeyConfirmation(
             context,
             responder_public_key,
             responder_ephemeral_key,
@@ -147,6 +185,9 @@ pub fn keyExchangeInitiator(
 
 /// Perform SM2 key exchange as responder (Step 2)
 /// Returns the shared key and optional confirmation value
+///
+/// Errors: `InvalidRole` (context is an initiator), `IdentityElement`,
+/// `InvalidLength` (`key_length == 0`), `NonCanonical`, `OutOfMemory`.
 pub fn keyExchangeResponder(
     allocator: std.mem.Allocator,
     context: *KeyExchangeContext,
@@ -155,7 +196,7 @@ pub fn keyExchangeResponder(
     initiator_user_id: []const u8,
     key_length: usize,
     with_confirmation: bool,
-) !KeyExchangeResult {
+) Error!KeyExchangeResult {
     if (context.role != .responder) return error.InvalidRole;
 
     // Step 1: Verify initiator's public keys are valid
@@ -201,7 +242,7 @@ pub fn keyExchangeResponder(
 
     if (with_confirmation) {
         // Compute key confirmation value
-        result.key_confirmation = try computeKeyConfirmation(
+        result.key_confirmation = computeKeyConfirmation(
             context,
             initiator_public_key,
             initiator_ephemeral_key,
@@ -214,6 +255,11 @@ pub fn keyExchangeResponder(
 }
 
 /// Verify key confirmation value
+///
+/// The comparison of the computed and received confirmation values is
+/// constant-time.
+///
+/// Errors: none.
 pub fn verifyKeyConfirmation(
     context: *KeyExchangeContext,
     other_public_key: SM2,
@@ -221,14 +267,15 @@ pub fn verifyKeyConfirmation(
     other_user_id: []const u8,
     confirmation_key: [32]u8,
     received_confirmation: [32]u8,
-) !bool {
-    const expected_confirmation = try computeKeyConfirmation(
+) Error!bool {
+    var expected_confirmation = computeKeyConfirmation(
         context,
         other_public_key,
         other_ephemeral_key,
         other_user_id,
         &confirmation_key,
     );
+    defer secure.zeroValue([32]u8, &expected_confirmation);
 
     return utils.constantTimeEqual(&expected_confirmation, &received_confirmation);
 }
@@ -271,12 +318,16 @@ fn computeSharedSecret(
 
     // Step 2: Compute t = (d + x1_bar * r) mod n
     // CORRECTED: Always use x1_bar (own ephemeral key's x coordinate)
-    const d_scalar = try SM2.scalar.Scalar.fromBytes(context.private_key, .big);
-    const r_scalar = try SM2.scalar.Scalar.fromBytes(context.ephemeral_private, .big);
+    var d_scalar = try SM2.scalar.Scalar.fromBytes(context.private_key, .big);
+    defer secure.zeroValue(@TypeOf(d_scalar), &d_scalar);
+    var r_scalar = try SM2.scalar.Scalar.fromBytes(context.ephemeral_private, .big);
+    defer secure.zeroValue(@TypeOf(r_scalar), &r_scalar);
     const x_bar_scalar = try SM2.scalar.Scalar.fromBytes(x1_bar, .big);
 
-    const t_scalar = d_scalar.add(x_bar_scalar.mul(r_scalar));
-    const t_bytes = t_scalar.toBytes(.big);
+    var t_scalar = d_scalar.add(x_bar_scalar.mul(r_scalar));
+    defer secure.zeroValue(@TypeOf(t_scalar), &t_scalar);
+    var t_bytes = t_scalar.toBytes(.big);
+    defer secure.zeroValue([32]u8, &t_bytes);
 
     // Step 3: Compute U = t * (other_public_key + x2_bar * other_ephemeral_key)
     const other_x_bar_scalar = try SM2.scalar.Scalar.fromBytes(x2_bar, .big);
@@ -293,13 +344,16 @@ fn computeSharedSecret(
 }
 
 /// Compute key confirmation value
+///
+/// Errors: none. Scratch hash state and the inner digest are cleared before
+/// returning.
 fn computeKeyConfirmation(
     context: *KeyExchangeContext,
     other_public_key: SM2,
     other_ephemeral_key: SM2,
     other_user_id: []const u8,
     confirmation_key: []const u8,
-) ![32]u8 {
+) [32]u8 {
     // Get coordinates
     const self_pub_coords = context.public_key.affineCoordinates();
     const self_eph_coords = context.ephemeral_public.affineCoordinates();
@@ -321,6 +375,7 @@ fn computeKeyConfirmation(
 
     // Compute confirmation value based on role
     var hasher = SM3.init(.{});
+    defer secure.zeroValue(SM3, &hasher);
 
     if (context.role == .initiator) {
         // S_A = SM3(0x02 || yU || SM3(ZA || ZB || xRA || yRA || xRB || yRB))
@@ -331,13 +386,15 @@ fn computeKeyConfirmation(
 
         // Compute inner hash
         var inner_hasher = SM3.init(.{});
+        defer secure.zeroValue(SM3, &inner_hasher);
         inner_hasher.update(&self_za);
         inner_hasher.update(&other_za);
         inner_hasher.update(&self_eph_coords.x.toBytes(.big));
         inner_hasher.update(&self_eph_coords.y.toBytes(.big));
         inner_hasher.update(&other_eph_coords.x.toBytes(.big));
         inner_hasher.update(&other_eph_coords.y.toBytes(.big));
-        const inner_hash = inner_hasher.finalResult();
+        var inner_hash = inner_hasher.finalResult();
+        defer secure.zeroValue([32]u8, &inner_hash);
 
         hasher.update(&inner_hash);
     } else {
@@ -349,13 +406,15 @@ fn computeKeyConfirmation(
 
         // Compute inner hash (same as above)
         var inner_hasher = SM3.init(.{});
+        defer secure.zeroValue(SM3, &inner_hasher);
         inner_hasher.update(&other_za); // Note: order is swapped for responder
         inner_hasher.update(&self_za);
         inner_hasher.update(&other_eph_coords.x.toBytes(.big));
         inner_hasher.update(&other_eph_coords.y.toBytes(.big));
         inner_hasher.update(&self_eph_coords.x.toBytes(.big));
         inner_hasher.update(&self_eph_coords.y.toBytes(.big));
-        const inner_hash = inner_hasher.finalResult();
+        var inner_hash = inner_hasher.finalResult();
+        defer secure.zeroValue([32]u8, &inner_hash);
 
         hasher.update(&inner_hash);
     }
@@ -364,6 +423,9 @@ fn computeKeyConfirmation(
 }
 
 /// Helper function to create ephemeral key from coordinates
+///
+/// Errors: `NonCanonical` (coordinate >= p), `InvalidEncoding` (point not on
+/// the curve).
 pub fn ephemeralKeyFromCoordinates(x: [32]u8, y: [32]u8) !SM2 {
     const fe_x = try SM2.Fe.fromBytes(x, .big);
     const fe_y = try SM2.Fe.fromBytes(y, .big);
@@ -371,6 +433,8 @@ pub fn ephemeralKeyFromCoordinates(x: [32]u8, y: [32]u8) !SM2 {
 }
 
 /// Helper function to create ephemeral key from SEC1 encoding
+///
+/// Errors: `InvalidEncoding`, `NotSquare`, `NonCanonical` (malformed SEC1).
 pub fn ephemeralKeyFromSec1(sec1_bytes: []const u8) !SM2 {
     return try SM2.fromSec1(sec1_bytes);
 }

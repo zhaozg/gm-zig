@@ -32,13 +32,17 @@ pub fn f12PowSmall(a: Fp12, e: u64) Fp12 {
     return r;
 }
 
+/// Exponentiation that always scans all 256 exponent bits, so the running time
+/// does not depend on the exponent. Used with secret nonces (`r`, `h`).
 pub fn f12Pow(a: Fp12, e: Fp) Fp12 {
     var r = bn.f12One();
-    var base = a;
-    var exp = e;
-    while (exp != 0) : (exp >>= 1) {
-        if (exp & 1 != 0) r = bn.f12Mul(r, base);
-        base = bn.f12Mul(base, base);
+    const base = a;
+    var i: usize = 256;
+    while (i > 0) {
+        i -= 1;
+        r = bn.f12Mul(r, r);
+        const bit: u1 = @truncate(e >> @intCast(i));
+        r = bn.f12Select(bit, bn.f12Mul(r, base), r);
     }
     return r;
 }

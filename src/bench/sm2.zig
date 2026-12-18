@@ -23,7 +23,7 @@ var ct_small: ?sm2.encryption.Ciphertext = null;
 var ct_med: ?sm2.encryption.Ciphertext = null;
 
 fn key() *sm2.KeyPair {
-    if (key_cache == null) key_cache = sm2.kp.generateKeyPair(getIo());
+    if (key_cache == null) key_cache = sm2.kp.generateKeyPair(getIo()) catch unreachable;
     return &key_cache.?;
 }
 
@@ -59,7 +59,7 @@ fn ciphertextMedium(allocator: std.mem.Allocator) *sm2.encryption.Ciphertext {
 
 /// SM2 key generation benchmark
 pub fn benchSm2KeyGen(allocator: std.mem.Allocator) void {
-    _ = sm2.kp.generateKeyPair(getIo());
+    _ = sm2.kp.generateKeyPair(getIo()) catch return;
     _ = allocator;
 }
 
@@ -104,11 +104,15 @@ pub fn benchSm2EncryptMedium(allocator: std.mem.Allocator) void {
 /// SM2 decryption benchmark (small message)
 pub fn benchSm2DecryptSmall(allocator: std.mem.Allocator) void {
     const pt = sm2.encryption.decrypt(allocator, ciphertextSmall(allocator).*, key().private_key) catch return;
+    // Decrypted plaintext is sensitive: wipe it before returning it to the
+    // allocator.
+    root.secure.zero(pt);
     allocator.free(pt);
 }
 
 /// SM2 decryption benchmark (medium message)
 pub fn benchSm2DecryptMedium(allocator: std.mem.Allocator) void {
     const pt = sm2.encryption.decrypt(allocator, ciphertextMedium(allocator).*, key().private_key) catch return;
+    root.secure.zero(pt);
     allocator.free(pt);
 }

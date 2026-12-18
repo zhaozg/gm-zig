@@ -38,6 +38,8 @@ pub const SM2 = struct {
     pub const B = Fe.fromInt(0x28E9FA9E9D9F5E344D5A9E4BCF6509A7F39789F515AB8F92DDBCBD414D940E93) catch unreachable;
 
     /// Reject the neutral element.
+    ///
+    /// Errors: `IdentityElement` if `p` is the neutral element.
     pub fn rejectIdentity(p: SM2) IdentityElementError!void {
         if (p.z.isZero()) {
             return error.IdentityElement;
@@ -45,6 +47,9 @@ pub const SM2 = struct {
     }
 
     /// Create a point from affine coordinates after checking that they match the curve equation.
+    ///
+    /// Errors: `InvalidEncoding` (coordinates do not satisfy the curve
+    /// equation). `(0, 0)` maps to the identity element instead of an error.
     pub fn fromAffineCoordinates(p: AffineCoordinates) EncodingError!SM2 {
         const x = p.x;
         const y = p.y;
@@ -64,6 +69,9 @@ pub const SM2 = struct {
     }
 
     /// Create a point from serialized affine coordinates.
+    ///
+    /// Errors: `NonCanonical` (coordinate >= p), `InvalidEncoding` (point not
+    /// on the curve).
     pub fn fromSerializedAffineCoordinates(xs: [32]u8, ys: [32]u8, endian: std.builtin.Endian) (NonCanonicalError || EncodingError)!SM2 {
         const x = try Fe.fromBytes(xs, endian);
         const y = try Fe.fromBytes(ys, endian);
@@ -71,6 +79,8 @@ pub const SM2 = struct {
     }
 
     /// Recover the Y coordinate from the X coordinate.
+    ///
+    /// Errors: `NotSquare` when `x³ + ax + b` has no square root.
     pub fn recoverY(x: Fe, is_odd: bool) NotSquareError!Fe {
         const x3 = x.sq().mul(x);
         const ax = A.mul(x);
@@ -82,6 +92,9 @@ pub const SM2 = struct {
     }
 
     /// Deserialize a SEC1-encoded point.
+    ///
+    /// Errors: `InvalidEncoding` (bad tag or length), `NonCanonical`
+    /// (coordinate >= p), `NotSquare` (compressed point with no square root).
     pub fn fromSec1(s: []const u8) (EncodingError || NotSquareError || NonCanonicalError)!SM2 {
         if (s.len < 1) return error.InvalidEncoding;
         const encoding_type = s[0];
@@ -109,6 +122,8 @@ pub const SM2 = struct {
     }
 
     /// Serialize a point using the compressed SEC-1 format.
+    ///
+    /// Errors: none. The identity element encodes as a single `0x00` byte.
     pub fn toCompressedSec1(p: SM2) [33]u8 {
         if (p.z.isZero()) {
             var out = @as([33]u8, @splat(0));
@@ -123,6 +138,8 @@ pub const SM2 = struct {
     }
 
     /// Serialize a point using the uncompressed SEC-1 format.
+    ///
+    /// Errors: none.
     pub fn toUncompressedSec1(p: SM2) [65]u8 {
         var out: [65]u8 = undefined;
         out[0] = 4;
@@ -133,9 +150,12 @@ pub const SM2 = struct {
     }
 
     /// Return a random point.
-    pub fn random(io: std.Io) SM2 {
+    ///
+    /// Errors: `IdentityElement` if the random scalar was zero (probability
+    /// about 2^-256).
+    pub fn random(io: std.Io) IdentityElementError!SM2 {
         const n = scalar.random(io, .little);
-        return basePoint.mul(n, .little) catch unreachable;
+        return try basePoint.mul(n, .little);
     }
 
     /// Flip the sign of the X coordinate.
@@ -387,7 +407,8 @@ pub const SM2 = struct {
     }
 
     /// Multiply an elliptic curve point by a scalar.
-    /// Return error.IdentityElement if the result is the identity element.
+    ///
+    /// Errors: `IdentityElement` if the result is the identity element.
     pub fn mul(p: SM2, s_: [32]u8, endian: std.builtin.Endian) IdentityElementError!SM2 {
         const s = if (endian == .little) s_ else orderSwap(s_);
         const result = if (p.is_base) mulBase(s) else mulWindow(p, s);
@@ -440,6 +461,8 @@ pub const SM2 = struct {
 
     /// Multiply an elliptic curve point by a *PUBLIC* scalar *IN VARIABLE TIME*
     /// This can be used for signature verification.
+    ///
+    /// Errors: `IdentityElement` if the result is the identity element.
     pub fn mulPublic(p: SM2, s_: [32]u8, endian: std.builtin.Endian) IdentityElementError!SM2 {
         const s = if (endian == .little) s_ else orderSwap(s_);
         const result = if (p.is_base) mulBase(s) else mulWnaf(p, s);
@@ -449,6 +472,8 @@ pub const SM2 = struct {
 
     /// Double-base multiplication of public parameters - Compute (p1*s1)+(p2*s2) *IN VARIABLE TIME*
     /// This can be used for signature verification.
+    ///
+    /// Errors: `IdentityElement` if either product or the sum is the identity.
     pub fn mulDoubleBasePublic(p1: SM2, s1: [32]u8, p2: SM2, s2: [32]u8, endian: std.builtin.Endian) IdentityElementError!SM2 {
         const r1 = try p1.mulPublic(s1, endian);
         const r2 = try p2.mulPublic(s2, endian);

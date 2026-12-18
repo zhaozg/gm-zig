@@ -24,6 +24,10 @@ jobs:
     - name: Verify Zig installation
       run: zig version
 
+    - name: Constant-time lint (scripts/ct_lint.sh)
+      run: |
+        bash scripts/ct_lint.sh
+
     - name: Run tests
       run: |
         zig test src/test.zig

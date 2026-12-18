@@ -89,11 +89,18 @@ const T1: [256]u32 = computeTTable(1); // Byte 1
 const T2: [256]u32 = computeTTable(2); // Byte 2
 const T3: [256]u32 = computeTTable(3); // Byte 3 (least significant)
 
-// SM4 context structure
+/// SM4 block cipher (GM/T 0002-2012).
+///
+/// Public API errors: none. Mode functions are infallible and check their
+/// preconditions with `std.debug.assert` (a debug-mode panic); in release
+/// modes the caller is responsible for passing block-aligned inputs and
+/// outputs of at least the input length.
 pub const SM4 = struct {
     rk: [ROUNDS]u32, // Round keys
 
-    // Initialize SM4 context with key (optimized key schedule)
+    /// Initialize SM4 context with key (optimized key schedule)
+    ///
+    /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4 {
         var ctx: SM4 = undefined;
         var k: [4]u32 = undefined;
@@ -120,7 +127,9 @@ pub const SM4 = struct {
         return ctx;
     }
 
-    // Encrypt single 128-bit block with unrolled loop
+    /// Encrypt single 128-bit block with unrolled loop
+    ///
+    /// Errors: none.
     pub fn encryptBlock(ctx: *const SM4, input: *const [SM4_BLOCK_SIZE]u8, output: *[SM4_BLOCK_SIZE]u8) void {
         var x0 = std.mem.readInt(u32, input[0..4], .big);
         var x1 = std.mem.readInt(u32, input[4..8], .big);
@@ -144,11 +153,15 @@ pub const SM4 = struct {
     }
 
     /// Overwrite the expanded round keys with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *SM4) void {
         secure.zeroValue([ROUNDS]u32, &self.rk);
     }
 
-    // Decrypt single 128-bit block with unrolled loop
+    /// Decrypt single 128-bit block with unrolled loop
+    ///
+    /// Errors: none.
     pub fn decryptBlock(ctx: *const SM4, input: *const [SM4_BLOCK_SIZE]u8, output: *[SM4_BLOCK_SIZE]u8) void {
         var x0 = std.mem.readInt(u32, input[0..4], .big);
         var x1 = std.mem.readInt(u32, input[4..8], .big);
@@ -207,11 +220,17 @@ pub const SM4 = struct {
     }
 };
 
-// CBC模式加密
+/// SM4 in CBC mode.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the input is not
+/// block-aligned or the output is smaller than the input.
 pub const SM4_CBC = struct {
     sm4: SM4,
     iv: [SM4_BLOCK_SIZE]u8,
 
+    /// Initialize a CBC context with key and IV.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8, iv: *const [SM4_BLOCK_SIZE]u8) SM4_CBC {
         return .{
             .sm4 = SM4.init(key),
@@ -219,15 +238,19 @@ pub const SM4_CBC = struct {
         };
     }
 
+    /// Encrypt `input` into `output` and update the stored IV.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *SM4_CBC, input: []const u8, output: []u8) void {
         assert(input.len % SM4_BLOCK_SIZE == 0);
         assert(output.len >= input.len);
 
         var iv = self.iv;
+        var xored: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&xored);
         var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             const block = input[i .. i + SM4_BLOCK_SIZE];
-            var xored: [SM4_BLOCK_SIZE]u8 = undefined;
 
             // XOR with IV or previous ciphertext
             for (0..SM4_BLOCK_SIZE) |j| {
@@ -242,16 +265,20 @@ pub const SM4_CBC = struct {
         @memcpy(&self.iv, output[output.len - SM4_BLOCK_SIZE ..][0..SM4_BLOCK_SIZE]);
     }
 
+    /// Decrypt `input` into `output` and update the stored IV.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn decrypt(self: *SM4_CBC, input: []const u8, output: []u8) void {
         assert(input.len % SM4_BLOCK_SIZE == 0);
         assert(output.len >= input.len);
 
         var next_iv: [SM4_BLOCK_SIZE]u8 = undefined;
         var iv = self.iv;
+        var decrypted: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&decrypted);
         var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             const ciphertext = input[i .. i + SM4_BLOCK_SIZE];
-            var decrypted: [SM4_BLOCK_SIZE]u8 = undefined;
 
             // 保存下一个IV
             @memcpy(&next_iv, ciphertext[0..SM4_BLOCK_SIZE]);
@@ -272,16 +299,25 @@ pub const SM4_CBC = struct {
     }
 };
 
-// ECB模式 (Electronic Codebook Mode)
+/// SM4 in ECB mode.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the input is not
+/// block-aligned or the output is smaller than the input.
 pub const SM4_ECB = struct {
     sm4: SM4,
 
+    /// Initialize an ECB context with key.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_ECB {
         return .{
             .sm4 = SM4.init(key),
         };
     }
 
+    /// Encrypt `input` into `output`.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *const SM4_ECB, input: []const u8, output: []u8) void {
         assert(input.len % SM4_BLOCK_SIZE == 0);
         assert(output.len >= input.len);
@@ -293,6 +329,9 @@ pub const SM4_ECB = struct {
         }
     }
 
+    /// Decrypt `input` into `output`.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn decrypt(self: *const SM4_ECB, input: []const u8, output: []u8) void {
         assert(input.len % SM4_BLOCK_SIZE == 0);
         assert(output.len >= input.len);
@@ -305,11 +344,17 @@ pub const SM4_ECB = struct {
     }
 };
 
-// CTR模式 (Counter Mode)
+/// SM4 in CTR mode.
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode when the output is
+/// smaller than the input.
 pub const SM4_CTR = struct {
     sm4: SM4,
     counter: [SM4_BLOCK_SIZE]u8,
 
+    /// Initialize a CTR context with key and initial counter block.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8, nonce: *const [SM4_BLOCK_SIZE]u8) SM4_CTR {
         return .{
             .sm4 = SM4.init(key),
@@ -317,6 +362,9 @@ pub const SM4_CTR = struct {
         };
     }
 
+    /// Increment the counter block as a big-endian integer.
+    ///
+    /// Errors: none.
     pub fn incrementCounter(counter: *[SM4_BLOCK_SIZE]u8) void {
         var i: usize = SM4_BLOCK_SIZE;
         while (i > 0) {
@@ -326,12 +374,16 @@ pub const SM4_CTR = struct {
         }
     }
 
+    /// Encrypt `input` into `output`, advancing the counter.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *SM4_CTR, input: []const u8, output: []u8) void {
         assert(output.len >= input.len);
 
+        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
+        defer secure.zero(&keystream);
         var i: usize = 0;
         while (i < input.len) {
-            var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
             self.sm4.encryptBlock(&self.counter, &keystream);
             incrementCounter(&self.counter);
 
@@ -343,17 +395,27 @@ pub const SM4_CTR = struct {
         }
     }
 
+    /// Decrypt `input` into `output` (identical to `encrypt`).
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn decrypt(self: *SM4_CTR, input: []const u8, output: []u8) void {
         // CTR mode encryption and decryption are the same
         self.encrypt(input, output);
     }
 };
 
-// GCM模式 (Galois/Counter Mode)
+/// SM4 in GCM mode (Galois/Counter Mode).
+///
+/// Errors: none. `encrypt` panics in debug mode when the output is smaller
+/// than the plaintext; `decrypt` returns `false` for a bad tag and leaves the
+/// plaintext buffer untouched in that case.
 pub const SM4_GCM = struct {
     sm4: SM4,
     h: [SM4_BLOCK_SIZE]u8, // Hash subkey
 
+    /// Initialize a GCM context with key (computes `H = E_K(0)`).
+    ///
+    /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_GCM {
         const sm4_ctx = SM4.init(key);
         var h: [SM4_BLOCK_SIZE]u8 = @as([SM4_BLOCK_SIZE]u8, @splat(0));
@@ -416,6 +478,10 @@ pub const SM4_GCM = struct {
         return y;
     }
 
+    /// Encrypt `plaintext` and authenticate `additional_data`, writing the
+    /// ciphertext to `ciphertext` and the 128-bit tag to `tag`.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *const SM4_GCM, nonce: *const [12]u8, plaintext: []const u8, additional_data: []const u8, ciphertext: []u8, tag: *[16]u8) void {
         assert(ciphertext.len >= plaintext.len);
 
@@ -426,9 +492,10 @@ pub const SM4_GCM = struct {
 
         // Encrypt plaintext using CTR mode
         var ctr_counter = counter;
+        var keystream: [16]u8 = undefined;
+        defer secure.zero(&keystream);
         var i: usize = 0;
         while (i < plaintext.len) {
-            var keystream: [16]u8 = undefined;
             self.sm4.encryptBlock(&ctr_counter, &keystream);
             SM4_CTR.incrementCounter(&ctr_counter);
 
@@ -485,6 +552,11 @@ pub const SM4_GCM = struct {
         }
     }
 
+    /// Verify `tag` and, only on success, decrypt `ciphertext` into
+    /// `plaintext`. The tag comparison is constant-time.
+    ///
+    /// Errors: none. Returns `false` when authentication fails (the plaintext
+    /// buffer is left untouched).
     pub fn decrypt(self: *const SM4_GCM, nonce: *const [12]u8, ciphertext: []const u8, additional_data: []const u8, tag: *const [16]u8, plaintext: []u8) bool {
         assert(plaintext.len >= ciphertext.len);
 
@@ -543,9 +615,10 @@ pub const SM4_GCM = struct {
 
         // Decrypt if tag is valid using CTR mode
         var ctr_counter = counter;
+        var keystream: [16]u8 = undefined;
+        defer secure.zero(&keystream);
         i = 0;
         while (i < ciphertext.len) {
-            var keystream: [16]u8 = undefined;
             self.sm4.encryptBlock(&ctr_counter, &keystream);
             SM4_CTR.incrementCounter(&ctr_counter);
 
@@ -560,11 +633,18 @@ pub const SM4_GCM = struct {
     }
 };
 
-// XTS模式 (XEX-based tweaked-codebook mode with ciphertext stealing)
+/// SM4 in XTS mode (XEX-based tweaked codebook with ciphertext stealing,
+/// here restricted to whole blocks).
+///
+/// Errors: none. `encrypt`/`decrypt` panic in debug mode unless the data is a
+/// non-empty multiple of the block size and `output.len >= input.len`.
 pub const SM4_XTS = struct {
     sm4_1: SM4, // For tweak encryption
     sm4_2: SM4, // For data encryption
 
+    /// Initialize an XTS context from a 32-byte split key.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [32]u8) SM4_XTS {
         var key1: [16]u8 = undefined;
         var key2: [16]u8 = undefined;
@@ -590,6 +670,9 @@ pub const SM4_XTS = struct {
         }
     }
 
+    /// Encrypt `input` into `output` using `tweak_value` as the tweak.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *const SM4_XTS, tweak_value: u64, input: []const u8, output: []u8) void {
         assert(input.len >= SM4_BLOCK_SIZE);
         assert(output.len >= input.len);
@@ -600,9 +683,10 @@ pub const SM4_XTS = struct {
         std.mem.writeInt(u64, tweak[0..8], tweak_value, .little);
         self.sm4_1.encryptBlock(&tweak, &tweak);
 
+        var block: [16]u8 = undefined;
+        defer secure.zero(&block);
         var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
-            var block: [16]u8 = undefined;
             @memcpy(&block, input[i .. i + 16]);
 
             // XOR with tweak
@@ -623,6 +707,9 @@ pub const SM4_XTS = struct {
         }
     }
 
+    /// Decrypt `input` into `output` using `tweak_value` as the tweak.
+    ///
+    /// Errors: none (see the struct-level note on preconditions).
     pub fn decrypt(self: *const SM4_XTS, tweak_value: u64, input: []const u8, output: []u8) void {
         assert(input.len >= SM4_BLOCK_SIZE);
         assert(output.len >= input.len);
@@ -633,9 +720,10 @@ pub const SM4_XTS = struct {
         std.mem.writeInt(u64, tweak[0..8], tweak_value, .little);
         self.sm4_1.encryptBlock(&tweak, &tweak);
 
+        var block: [16]u8 = undefined;
+        defer secure.zero(&block);
         var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
-            var block: [16]u8 = undefined;
             @memcpy(&block, input[i .. i + 16]);
 
             // XOR with tweak

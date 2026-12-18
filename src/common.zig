@@ -50,6 +50,8 @@ pub fn Field(comptime params: FieldParams) type {
         };
 
         /// Reject non-canonical encodings of an element.
+        ///
+        /// Errors: `NonCanonical` if the encoded value is >= the field order.
         pub fn rejectNonCanonical(s_: [encoded_length]u8, endian: std.builtin.Endian) NonCanonicalError!void {
             var s = if (endian == .little) s_ else orderSwap(s_);
             const field_order_s = comptime fos: {
@@ -70,6 +72,8 @@ pub fn Field(comptime params: FieldParams) type {
         }
 
         /// Unpack a field element.
+        ///
+        /// Errors: `NonCanonical` if the encoding is >= the field order.
         pub fn fromBytes(s_: [encoded_length]u8, endian: std.builtin.Endian) NonCanonicalError!Fe {
             const s = if (endian == .little) s_ else orderSwap(s_);
             try rejectNonCanonical(s, .little);
@@ -93,6 +97,9 @@ pub fn Field(comptime params: FieldParams) type {
         pub const IntRepr = @Int(.unsigned, params.field_bits);
 
         /// Create a field element from an integer.
+        ///
+        /// Errors: `NonCanonical` if `x` >= the field order (reported at
+        /// compile time when `x` is comptime-known).
         pub fn fromInt(comptime x: IntRepr) NonCanonicalError!Fe {
             var s: [encoded_length]u8 = undefined;
             mem.writeInt(IntRepr, &s, x, .little);
@@ -321,6 +328,8 @@ pub fn Field(comptime params: FieldParams) type {
         }
 
         /// Compute the square root of `x2`, returning `error.NotSquare` if `x2` was not a square.
+        ///
+        /// Errors: `NotSquare`.
         pub fn sqrt(x2: Fe) NotSquareError!Fe {
             const x = x2.uncheckedSqrt();
             if (x.sq().equivalent(x2)) {

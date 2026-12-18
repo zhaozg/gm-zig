@@ -14,7 +14,7 @@ An implementation of the Chinese National Cryptographic Standards (GM/T) algorit
 This is a work-in-progress implementation intended for study, prototyping, and integration work. It has not been independently audited and is not production-ready.
 
 - **ZUC, SM2, SM3, SM4, SM9**: Implemented and covered by the test suite. The SM9 tests include GM/T 0044-2016 known-answer and compliance cases.
-- **Tests**: `zig build test` currently passes on Zig 0.17.1 (190 tests in this checkout). Passing tests do not imply complete standards conformance or security.
+- **Tests**: `zig build test` currently passes on Zig 0.17.1 (268 tests in this checkout). Passing tests do not imply complete standards conformance or security.
 - **Standards**: The code follows the GM/T specifications where implemented, but no third-party conformance or security certification has been performed.
 - **Performance**: See [docs/performance.md](docs/performance.md) for the current ReleaseFast SM9 measurements.
 - **ZUC modes**: See [docs/zuc.md](docs/zuc.md) for ZUC-128/256, EEA3, and EIA3 usage.

@@ -14,7 +14,36 @@ pub const CiphertextFormat = enum {
     c1c2c3, // C1 || C2 || C3 (alternative format)
 };
 
+/// Errors returned by the SM2 public-key encryption API.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`;
+/// this set is a subset of it.
+pub const Error = error{
+    /// The plaintext with which to encrypt is empty (GM/T 0003.4-2012 requires
+    /// `klen > 0`).
+    EmptyMessage,
+    /// The public key, the ciphertext point `C1`, or an intermediate point was
+    /// the identity element.
+    IdentityElement,
+    /// A serialized ciphertext is shorter than the 97-byte minimum
+    /// (`C1(65) || C3(32)`), or `klen == 0`.
+    InvalidLength,
+    /// `C1` is not a valid point on the SM2 curve.
+    InvalidPoint,
+    /// The private key drives `d * C1` to the identity element.
+    InvalidKey,
+    /// The KDF produced an all-zero key stream, which the standard forbids.
+    KDFComputationFailed,
+    /// `C3` did not match `SM3(x2 || M || y2)`: wrong key, wrong ciphertext,
+    /// or a tampered message.
+    InvalidMac,
+} || std.mem.Allocator.Error;
+
 /// SM2 ciphertext structure
+///
+/// `c2` is heap-allocated by `encrypt`/`fromBytes` and owned by the value;
+/// release it with `deinit`. The bytes are ciphertext (public data), so they
+/// are not cleared before the free.
 pub const Ciphertext = struct {
     c1: [65]u8, // Uncompressed point (0x04 + 32 bytes x + 32 bytes y)
     c2: []u8, // Encrypted message (same length as plaintext)
@@ -22,12 +51,16 @@ pub const Ciphertext = struct {
     format: CiphertextFormat,
 
     /// Get total ciphertext length
+    ///
+    /// Errors: none.
     pub fn getLength(self: Ciphertext) usize {
         return 65 + self.c2.len + 32; // C1 + C2 + C3
     }
 
     /// Serialize ciphertext to bytes
-    pub fn toBytes(self: Ciphertext, allocator: std.mem.Allocator) ![]u8 {
+    ///
+    /// Errors: `OutOfMemory`.
+    pub fn toBytes(self: Ciphertext, allocator: std.mem.Allocator) Error![]u8 {
         const total_len = self.getLength();
         var result = try allocator.alloc(u8, total_len);
 
@@ -50,11 +83,13 @@ pub const Ciphertext = struct {
     }
 
     /// Create ciphertext from bytes
+    ///
+    /// Errors: `InvalidLength` (fewer than 97 bytes), `OutOfMemory`.
     pub fn fromBytes(
         allocator: std.mem.Allocator,
         bytes: []const u8,
         format: CiphertextFormat,
-    ) !Ciphertext {
+    ) Error!Ciphertext {
         if (bytes.len < 97) return error.InvalidLength; // Minimum: C1(65) + C3(32)
 
         const message_len = bytes.len - 97; // Total - C1 - C3
@@ -85,6 +120,10 @@ pub const Ciphertext = struct {
         return result;
     }
 
+    /// Release `c2`. The buffer holds ciphertext, not key material, so it is
+    /// simply freed.
+    ///
+    /// Errors: none.
     pub fn deinit(self: Ciphertext, allocator: std.mem.Allocator) void {
         allocator.free(self.c2);
     }
@@ -92,13 +131,19 @@ pub const Ciphertext = struct {
 
 /// Encrypt a message using SM2 public key encryption
 /// Implements the encryption process as specified in GM/T 0003.4-2012
+///
+/// Errors: `EmptyMessage`, `IdentityElement` (public key is the identity),
+/// `OutOfMemory`. Nonce/point-derivation failures retry with a fresh nonce
+/// instead of surfacing as errors.
+///
+/// The returned ciphertext owns `c2`; release it with `Ciphertext.deinit`.
 pub fn encrypt(
     io: std.Io,
     allocator: std.mem.Allocator,
     message: []const u8,
     public_key: SM2,
     format: CiphertextFormat,
-) !Ciphertext {
+) Error!Ciphertext {
     if (message.len == 0) return error.EmptyMessage;
 
     // Verify public key is valid
@@ -139,15 +184,8 @@ pub fn encrypt(
             allocator.free(t);
         }
 
-        // Check if t is all zeros
-        var all_zero = true;
-        for (t) |byte| {
-            if (byte != 0) {
-                all_zero = false;
-                break;
-            }
-        }
-        if (all_zero) continue;
+        // Check if t is all zeros (constant time: t is key material)
+        if (secure.isAllZero(t)) continue;
 
         // Step 6: Compute C2 = M ⊕ t
         var c2 = try allocator.alloc(u8, message.len);
@@ -157,6 +195,7 @@ pub fn encrypt(
 
         // Step 7: Compute C3 = SM3(x2 || M || y2)
         var hasher = SM3.init(.{});
+        defer secure.zeroValue(SM3, &hasher);
         hasher.update(&kpb_coords.x.toBytes(.big));
         hasher.update(message);
         hasher.update(&kpb_coords.y.toBytes(.big));
@@ -173,11 +212,20 @@ pub fn encrypt(
 
 /// Decrypt a ciphertext using SM2 private key
 /// Implements the decryption process as specified in GM/T 0003.4-2012
+///
+/// Errors: `InvalidPoint` (`C1` is not on the curve or is the identity),
+/// `InvalidKey` (`d * C1` is the identity), `KDFComputationFailed`,
+/// `InvalidMac` (`C3` mismatch), `InvalidLength`, `OutOfMemory`.
+///
+/// The returned plaintext buffer is owned by the caller. On `InvalidMac` the
+/// partially decrypted buffer is cleared before being freed, so plaintext does
+/// not leak back to the allocator; callers should clear their own copy when
+/// they are done with it (`secure.zero`).
 pub fn decrypt(
     allocator: std.mem.Allocator,
     ciphertext: Ciphertext,
     private_key: [32]u8,
-) ![]u8 {
+) Error![]u8 {
     var private_key_copy = private_key;
     defer secure.zeroValue([32]u8, &private_key_copy);
 
@@ -213,14 +261,8 @@ pub fn decrypt(
     }
 
     // 修复：只检查 KDF 输出是否全为零，而不是是否包含零字节
-    var all_zero = true;
-    for (t) |byte| {
-        if (byte != 0) {
-            all_zero = false;
-            break;
-        }
-    }
-    if (all_zero) return error.KDFComputationFailed;
+    // (constant time: t is key material)
+    if (secure.isAllZero(t)) return error.KDFComputationFailed;
 
     // Step 5: Compute M = C2 ⊕ t
     var message = try allocator.alloc(u8, ciphertext.c2.len);
@@ -234,6 +276,7 @@ pub fn decrypt(
 
     // Step 6: Compute u = SM3(x2 || M || y2) and verify u = C3
     var hasher = SM3.init(.{});
+    defer secure.zeroValue(SM3, &hasher);
     hasher.update(&dc1_coords.x.toBytes(.big));
     hasher.update(message);
     hasher.update(&dc1_coords.y.toBytes(.big));
@@ -247,13 +290,15 @@ pub fn decrypt(
 }
 
 /// Encrypt with specified format (convenience function)
+///
+/// Errors: same as `encrypt`, plus `OutOfMemory` from serialization.
 pub fn encryptWithFormat(
     io: std.Io,
     allocator: std.mem.Allocator,
     message: []const u8,
     public_key: SM2,
     format: CiphertextFormat,
-) ![]u8 {
+) Error![]u8 {
     const ciphertext = try encrypt(io, allocator, message, public_key, format);
     defer ciphertext.deinit(allocator);
 
@@ -261,12 +306,14 @@ pub fn encryptWithFormat(
 }
 
 /// Decrypt with specified format (convenience function)
+///
+/// Errors: same as `decrypt`, plus `InvalidLength` from parsing `C1`/`C3`.
 pub fn decryptWithFormat(
     allocator: std.mem.Allocator,
     ciphertext_bytes: []const u8,
     private_key: [32]u8,
     format: CiphertextFormat,
-) ![]u8 {
+) Error![]u8 {
     const ciphertext = try Ciphertext.fromBytes(allocator, ciphertext_bytes, format);
     defer ciphertext.deinit(allocator);
 

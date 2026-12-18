@@ -8,12 +8,35 @@ const secure = @import("../secure.zig");
 const kp = @import("keypair.zig");
 const KeyPair = kp.KeyPair;
 
+/// Errors returned by `sign`.
+///
+/// The names follow the library-wide `GmError` taxonomy in `src/root.zig`.
+pub const SignError = error{
+    /// `.precomputed` hash mode expects the message argument to be a 32-byte
+    /// hash.
+    InvalidLength,
+    /// The private key is not a canonical scalar encoding (>= n).
+    NonCanonical,
+};
+
+/// Errors returned by `verify`.
+pub const VerifyError = error{
+    /// `.precomputed` hash mode expects the message argument to be a 32-byte
+    /// hash.
+    InvalidLength,
+    /// The public key is the identity element (or the computed point collapsed
+    /// to it).
+    IdentityElement,
+};
+
 /// SM2 Digital Signature
 pub const Signature = struct {
     r: [32]u8,
     s: [32]u8,
 
     /// Encode signature as raw bytes (R || S, 64 bytes total)
+    ///
+    /// Errors: none.
     pub fn toBytes(self: Signature) [64]u8 {
         var result: [64]u8 = undefined;
         @memcpy(result[0..32], &self.r);
@@ -22,6 +45,8 @@ pub const Signature = struct {
     }
 
     /// Create signature from raw bytes
+    ///
+    /// Errors: none. Range checks on `r` and `s` happen in `verify`.
     pub fn fromBytes(bytes: [64]u8) Signature {
         return Signature{
             .r = bytes[0..32].*,
@@ -30,12 +55,16 @@ pub const Signature = struct {
     }
 
     /// Encode signature in DER format
-    pub fn toDER(self: Signature, allocator: std.mem.Allocator) ![]u8 {
+    ///
+    /// Errors: `OutOfMemory`.
+    pub fn toDER(self: Signature, allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
         return try utils.encodeSignatureDER(allocator, self.r, self.s);
     }
 
     /// Create signature from DER format
-    pub fn fromDER(der_bytes: []const u8) !Signature {
+    ///
+    /// Errors: `InvalidSignature` (malformed DER).
+    pub fn fromDER(der_bytes: []const u8) error{InvalidSignature}!Signature {
         const decoded = try utils.decodeSignatureDER(der_bytes);
         return Signature{
             .r = decoded.r,
@@ -52,13 +81,17 @@ pub const SignatureOptions = struct {
 
 /// Sign a message using SM2 digital signature algorithm
 /// Implements the signing process as specified in GM/T 0003.2-2012
+///
+/// Errors: `InvalidLength` (precomputed hash mode with a non-32-byte message),
+/// `NonCanonical` (private key >= n). Nonce/point failures retry internally
+/// with a fresh nonce rather than surfacing as errors.
 pub fn sign(
     io: std.Io,
     message: []const u8,
     private_key: [32]u8,
     public_key: SM2,
     options: SignatureOptions,
-) !Signature {
+) SignError!Signature {
     // Keep the caller's parameter untouched, but clear our copy of it.
     var private_key_copy = private_key;
     defer secure.zeroValue([32]u8, &private_key_copy);
@@ -149,12 +182,19 @@ pub fn sign(
 
 /// Verify an SM2 digital signature
 /// Implements the verification process as specified in GM/T 0003.2-2012
+///
+/// Returns `false` for invalid `r`/`s` (zero, >= n, or `r + s == 0`) and for
+/// signatures that do not match; the final `R == r` comparison is
+/// constant-time.
+///
+/// Errors: `InvalidLength` (precomputed hash mode with a non-32-byte message),
+/// `IdentityElement` (public key is the identity element).
 pub fn verify(
     message: []const u8,
     signature: Signature,
     public_key: SM2,
     options: SignatureOptions,
-) !bool {
+) VerifyError!bool {
     // Verify public key is valid
     try public_key.rejectIdentity();
 

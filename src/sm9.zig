@@ -19,7 +19,10 @@ pub const KeyExchangeRole = mod.KeyExchangeRole;
 
 pub const version = .{ .major = 1, .minor = 0, .patch = 0, .pre_release = "alpha" };
 
-pub fn getVersion(allocator: std.mem.Allocator) ![]u8 {
+/// Format the library version as `"major.minor.patch-pre_release"`.
+///
+/// Errors: `OutOfMemory`.
+pub fn getVersion(allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
     return std.fmt.allocPrint(allocator, "{}.{}.{}-{s}", .{ version.major, version.minor, version.patch, version.pre_release });
 }
 
@@ -31,6 +34,9 @@ pub const info = .{
     .license = "MIT",
 };
 
+/// Algorithm metadata (name, description, standard, author, license).
+///
+/// Errors: none.
 pub fn getInfo() @TypeOf(info) {
     return info;
 }

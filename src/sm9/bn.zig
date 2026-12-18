@@ -130,15 +130,25 @@ pub fn mul(a: Fp, b: Fp) Fp {
 pub fn neg(a: Fp) Fp {
     return if (a == 0) 0 else P - a;
 }
+/// Exponentiation that inspects every one of the 256 exponent bits
+/// independently of its value: the same multiplications happen for any `e`.
 pub fn pow(a: Fp, e: Fp) Fp {
     var r: Fp = 1;
-    var base = a;
-    var exp = e;
-    while (exp != 0) : (exp >>= 1) {
-        if (exp & 1 != 0) r = mul(r, base);
-        base = mul(base, base);
+    const base = a;
+    var i: usize = 256;
+    while (i > 0) {
+        i -= 1;
+        r = mul(r, r);
+        const bit: u1 = @truncate(e >> @intCast(i));
+        r = selectFp(bit, mul(r, base), r);
     }
     return r;
+}
+
+/// Branchless `bit == 1 ? a : b`.
+fn selectFp(bit: u1, a: Fp, b: Fp) Fp {
+    const mask: Fp = 0 -% @as(Fp, bit);
+    return (a & mask) | (b & ~mask);
 }
 pub fn inv(a: Fp) Fp {
     if (a == 0) return 0;
@@ -257,15 +267,30 @@ pub fn g2Add(p: G2, q: G2) G2 {
     return .{ .x = x3, .y = f2Sub(f2Mul(lam, f2Sub(p.x, x3)), p.y) };
 }
 
+fn selectFp2(bit: u1, a: Fp2, b: Fp2) Fp2 {
+    return .{ .c1 = selectFp(bit, a.c1, b.c1), .c0 = selectFp(bit, a.c0, b.c0) };
+}
+
+fn selectG2Jac(bit: u1, a: G2Jac, b: G2Jac) G2Jac {
+    return .{
+        .x = selectFp2(bit, a.x, b.x),
+        .y = selectFp2(bit, a.y, b.y),
+        .z = selectFp2(bit, a.z, b.z),
+    };
+}
+
+/// See `g1Mul`: the control flow does not depend on `k`.
 pub fn g2Mul(k: Fp, p: G2) G2 {
-    var r = G2{ .x = f2Zero(), .y = f2Zero() };
-    var base = p;
-    var e = k;
-    while (e != 0) : (e >>= 1) {
-        if (e & 1 != 0) r = g2Add(r, base);
-        base = g2Add(base, base);
+    var r = G2Jac{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
+    var i: usize = 256;
+    while (i > 0) {
+        i -= 1;
+        r = g2JacDouble(r);
+        const sum = g2JacAddAffine(r, p);
+        const bit: u1 = @truncate(k >> @intCast(i));
+        r = selectG2Jac(bit, sum, r);
     }
-    return r;
+    return g2JacToAffine(r);
 }
 
 pub fn g1Add(p: G1, q: G1) G1 {
@@ -328,14 +353,27 @@ fn g1JacToAffine(p: G1Jac) G1 {
     return .{ .x = mul(p.x, zinv2), .y = mul(p.y, mul(zinv2, zinv)) };
 }
 
+fn selectG1Jac(bit: u1, a: G1Jac, b: G1Jac) G1Jac {
+    return .{
+        .x = selectFp(bit, a.x, b.x),
+        .y = selectFp(bit, a.y, b.y),
+        .z = selectFp(bit, a.z, b.z),
+    };
+}
+
+/// Scalar multiplication whose control flow does not depend on `k`: every one
+/// of the 256 bits performs the same sequence of point operations, and the
+/// addition result is picked with a mask instead of a branch. Used with
+/// private keys and nonces, so it must not leak bit values through timing.
 pub fn g1Mul(k: Fp, p: G1) G1 {
     var r = G1Jac{ .x = 0, .y = 0, .z = 0 };
-    const e = k;
     var i: usize = 256;
     while (i > 0) {
         i -= 1;
         r = g1JacDouble(r);
-        if ((e >> @intCast(i)) & 1 != 0) r = g1JacAddAffine(r, p);
+        const sum = g1JacAddAffine(r, p);
+        const bit: u1 = @truncate(k >> @intCast(i));
+        r = selectG1Jac(bit, sum, r);
     }
     return g1JacToAffine(r);
 }
@@ -431,6 +469,40 @@ test "G1 scalar multiplication matches reference" {
     );
 }
 
+test "scalar multiplication handles edge and split scalars" {
+    // k == 0 gives the point at infinity.
+    const zero1 = g1Mul(0, P1);
+    try std.testing.expectEqual(@as(Fp, 0), zero1.x);
+    try std.testing.expectEqual(@as(Fp, 0), zero1.y);
+
+    // k == 1 gives the point itself (the ladder must not drop the top bit).
+    const one1 = g1Mul(1, P1);
+    try std.testing.expectEqual(P1.x, one1.x);
+    try std.testing.expectEqual(P1.y, one1.y);
+
+    // (a + b) * P == a * P + b * P.
+    const a: Fp = 0x123456789abcdef;
+    const b: Fp = 0xfedcba987654321;
+    const ab = a + b;
+
+    const g1_lhs = g1Mul(ab, P1);
+    const g1_rhs = g1Add(g1Mul(a, P1), g1Mul(b, P1));
+    try std.testing.expectEqual(g1_rhs.x, g1_lhs.x);
+    try std.testing.expectEqual(g1_rhs.y, g1_lhs.y);
+
+    const g2_lhs = g2Mul(ab, P2);
+    const g2_rhs = g2Add(g2Mul(a, P2), g2Mul(b, P2));
+    try std.testing.expect(f2Eq(g2_rhs.x, g2_lhs.x));
+    try std.testing.expect(f2Eq(g2_rhs.y, g2_lhs.y));
+}
+
+test "pow agrees with inv for a fixed exponent path" {
+    const x: Fp = 0x1234567890abcdef1234567890abcdef;
+    try std.testing.expectEqual(mul(x, pow(x, P - 2)), 1);
+    try std.testing.expectEqual(mul(x, inv(x)), 1);
+    try std.testing.expectEqual(pow(x, 0), 1);
+    try std.testing.expectEqual(pow(x, 1), x);
+}
 test "Fp12 arithmetic is internally consistent" {
     const x = Fp12{
         .c2 = .{ .c1 = .{ .c1 = 3, .c0 = 5 }, .c0 = .{ .c1 = 7, .c0 = 11 } },
@@ -488,6 +560,20 @@ pub fn f12Zero() Fp12 {
 pub fn f12One() Fp12 {
     return .{ .c2 = f4Zero(), .c1 = f4Zero(), .c0 = f4One() };
 }
+/// Branchless `bit == 1 ? a : b` for Fp12 values.
+pub fn f12Select(bit: u1, a: Fp12, b: Fp12) Fp12 {
+    const f4Sel = struct {
+        fn call(f: u1, x: Fp4, y: Fp4) Fp4 {
+            return .{ .c1 = selectFp2(f, x.c1, y.c1), .c0 = selectFp2(f, x.c0, y.c0) };
+        }
+    };
+    return .{
+        .c2 = f4Sel.call(bit, a.c2, b.c2),
+        .c1 = f4Sel.call(bit, a.c1, b.c1),
+        .c0 = f4Sel.call(bit, a.c0, b.c0),
+    };
+}
+
 pub fn f12Mul(a: Fp12, b: Fp12) Fp12 {
     const z2 = f4Mul(a.c2, b.c2);
     const z1 = f4Mul(a.c1, b.c1);

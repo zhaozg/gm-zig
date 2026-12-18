@@ -55,11 +55,18 @@ const ZUC256_D = [4][16]u8{
     .{ 0x23, 0x2F, 0x25, 0x2A, 0x6D, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x52, 0x10, 0x30 },
 };
 
+/// ZUC stream cipher state (ZUC-128 by default, ZUC-256 through `init256`).
+///
+/// Public API errors: none. Every function is infallible; size preconditions are
+/// checked with `std.debug.assert`.
 pub const ZUC = struct {
     lfsr: [16]u32,
     r1: u32,
     r2: u32,
 
+    /// Initialize a ZUC-128 state from a 16-byte key and 16-byte IV.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [16]u8, iv: *const [16]u8) ZUC {
         var self = ZUC{
             .lfsr = undefined,
@@ -157,15 +164,22 @@ pub const ZUC = struct {
     }
 
     /// ZUC-256 initialisation with a 32-byte key and 23-byte IV.
+    ///
+    /// Errors: none.
     pub fn init256(key: *const [32]u8, iv: *const [23]u8) ZUC {
         return init256WithMacbits(key, iv, 0);
     }
 
     /// Overwrite the LFSR and register state with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *ZUC) void {
         secure.zeroValue(ZUC, self);
     }
 
+    /// Produce the next 32-bit keystream word.
+    ///
+    /// Errors: none.
     pub fn generateKeyword(self: *ZUC) u32 {
         const lfsr = &self.lfsr;
         const s0 = lfsr[0];
@@ -226,6 +240,9 @@ pub const ZUC = struct {
         return x3 ^ w;
     }
 
+    /// Fill `keystream` with keystream words.
+    ///
+    /// Errors: none.
     pub fn generateKeystream(self: *ZUC, keystream: []u32) void {
         const len = keystream.len;
         var i: usize = 0;
@@ -244,6 +261,9 @@ pub const ZUC = struct {
         }
     }
 
+    /// XOR the keystream over `input`, writing `output`.
+    ///
+    /// Errors: none. Panics in debug mode when `input.len != output.len`.
     pub fn crypt(self: *ZUC, input: []const u8, output: []u8) void {
         std.debug.assert(input.len == output.len);
 
@@ -273,6 +293,9 @@ pub const ZUC = struct {
         }
     }
 
+    /// Compute the 128-EIA3 MAC over `message` (whole bytes).
+    ///
+    /// Errors: none.
     pub fn generateMAC(self: *ZUC, message: []const u8) u32 {
         if (message.len == 0) return 0;
 
@@ -298,17 +321,34 @@ pub const ZUC = struct {
         return mac;
     }
 
+    /// Verify a 128-EIA3 MAC over `message`.
+    ///
+    /// Errors: none. The tag comparison is constant-time so a wrong tag cannot
+    /// be detected byte-by-byte through timing.
     pub fn verifyMAC(self: *ZUC, message: []const u8, received_mac: u32) bool {
-        return self.generateMAC(message) == received_mac;
+        const expected = self.generateMAC(message);
+        var expected_bytes: [4]u8 = undefined;
+        var received_bytes: [4]u8 = undefined;
+        mem.writeInt(u32, &expected_bytes, expected, .big);
+        mem.writeInt(u32, &received_bytes, received_mac, .big);
+        return secure.constantTimeEqual(&expected_bytes, &received_bytes);
     }
 
+    /// Compute a 128-EIA3 MAC from `key` and `iv` in one call.
+    ///
+    /// Errors: none.
     pub fn generateMACWithKey(key: *const [16]u8, iv: *const [16]u8, message: []const u8) u32 {
         var zuc = ZUC.init(key, iv);
+        defer zuc.zeroize();
         return zuc.generateMAC(message);
     }
 
+    /// Verify a 128-EIA3 MAC computed from `key` and `iv`.
+    ///
+    /// Errors: none. The tag comparison is constant-time.
     pub fn verifyMACWithKey(key: *const [16]u8, iv: *const [16]u8, message: []const u8, received_mac: u32) bool {
         var zuc = ZUC.init(key, iv);
+        defer zuc.zeroize();
         return zuc.verifyMAC(message, received_mac);
     }
 };
@@ -321,6 +361,9 @@ pub const ZUC_MAC = struct {
     buf: [4]u8,
     buflen: u8,
 
+    /// Initialize a 128-EIA3 MAC state from key and IV.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [16]u8, iv: *const [16]u8) ZUC_MAC {
         var self = ZUC_MAC{
             .state = ZUC.init(key, iv),
@@ -345,6 +388,9 @@ pub const ZUC_MAC = struct {
         }
     }
 
+    /// Absorb whole bytes of message.
+    ///
+    /// Errors: none.
     pub fn update(self: *ZUC_MAC, data: []const u8) void {
         if (data.len == 0) return;
         var input = data;
@@ -370,6 +416,9 @@ pub const ZUC_MAC = struct {
         }
     }
 
+    /// Finalize over a trailing partial bit string and clear the state.
+    ///
+    /// Errors: none.
     pub fn finish(self: *ZUC_MAC, data: []const u8, nbits_in: usize) u32 {
         var nbits = nbits_in;
         var input = data;
@@ -400,6 +449,9 @@ pub const ZUC_MAC = struct {
         return result;
     }
 
+    /// Overwrite the MAC state with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *ZUC_MAC) void {
         secure.zeroValue(ZUC_MAC, self);
     }
@@ -421,11 +473,15 @@ fn setEeaKey(state: *ZUC, key: *const [16]u8, count: u32, bearer: u5, direction:
 }
 
 /// 128-EEA3 encryption. `nbits` is the bit length of the input.
+///
+/// Errors: none. Panics in debug mode when `input`/`output` hold fewer than
+/// `ceil(nbits/32)` words.
 pub fn eea3Encrypt(input: []const u32, output: []u32, nbits: usize, key: *const [16]u8, count: u32, bearer: u5, direction: u1) void {
     const nwords = (nbits + 31) / 32;
     std.debug.assert(input.len >= nwords and output.len >= nwords);
     var state: ZUC = undefined;
     setEeaKey(&state, key, count, bearer, direction);
+    defer state.zeroize();
     state.generateKeystream(output[0..nwords]);
     for (0..nwords) |i| output[i] ^= input[i];
     const rem = nbits % 32;
@@ -448,6 +504,8 @@ fn setEiaIv(iv: *[16]u8, count: u32, bearer: u5, direction: u1) void {
 }
 
 /// 128-EIA3 MAC. `data` is the message bitstream, most significant bit first.
+///
+/// Errors: none.
 pub fn eia3GenerateMac(data: []const u8, nbits: usize, key: *const [16]u8, count: u32, bearer: u5, direction: u1) u32 {
     var iv: [16]u8 = undefined;
     setEiaIv(&iv, count, bearer, direction);
@@ -456,25 +514,42 @@ pub fn eia3GenerateMac(data: []const u8, nbits: usize, key: *const [16]u8, count
 }
 
 /// ZUC-256 stream cipher (32-byte key, 23-byte IV).
+///
+/// Errors: none.
 pub const ZUC256 = struct {
     state: ZUC,
 
+    /// Initialize from a 32-byte key and 23-byte IV.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [32]u8, iv: *const [23]u8) ZUC256 {
         return .{ .state = ZUC.init256(key, iv) };
     }
 
+    /// Overwrite the state with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *ZUC256) void {
         self.state.zeroize();
     }
 
+    /// Produce the next 32-bit keystream word.
+    ///
+    /// Errors: none.
     pub fn generateKeyword(self: *ZUC256) u32 {
         return self.state.generateKeyword();
     }
 
+    /// Fill `keystream` with keystream words.
+    ///
+    /// Errors: none.
     pub fn generateKeystream(self: *ZUC256, keystream: []u32) void {
         self.state.generateKeystream(keystream);
     }
 
+    /// XOR the keystream over `input`, writing `output`.
+    ///
+    /// Errors: none. Panics in debug mode when `input.len != output.len`.
     pub fn crypt(self: *ZUC256, input: []const u8, output: []u8) void {
         self.state.crypt(input, output);
     }
@@ -489,6 +564,10 @@ pub const ZUC256MAC = struct {
     buf: [4]u8,
     buflen: u8,
 
+    /// Initialize a ZUC-256 MAC; `macbits_in` selects 32/64/128-bit tags
+    /// (values below 32 clamp to 32, values above 64 clamp to 128).
+    ///
+    /// Errors: none.
     pub fn init(key: *const [32]u8, iv: *const [23]u8, macbits_in: u32) ZUC256MAC {
         const macbits: u32 = if (macbits_in < 32) 32 else if (macbits_in > 64) 128 else macbits_in;
         var self = ZUC256MAC{
@@ -524,6 +603,9 @@ pub const ZUC256MAC = struct {
         }
     }
 
+    /// Absorb whole bytes of message.
+    ///
+    /// Errors: none.
     pub fn update(self: *ZUC256MAC, data: []const u8) void {
         if (data.len == 0) return;
         var input = data;
@@ -550,6 +632,8 @@ pub const ZUC256MAC = struct {
     }
 
     /// Finalize and write `macbits/8` bytes into `out`.
+    ///
+    /// Errors: none. The state is cleared afterwards.
     pub fn finish(self: *ZUC256MAC, data: []const u8, nbits_in: usize, out: []u8) void {
         var nbits = nbits_in;
         var input = data;
@@ -589,6 +673,9 @@ pub const ZUC256MAC = struct {
         self.zeroize();
     }
 
+    /// Overwrite the MAC state with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *ZUC256MAC) void {
         secure.zeroValue(ZUC256MAC, self);
     }
@@ -620,6 +707,9 @@ pub const ZUC_AEAD = struct {
     pub const NONCE_SIZE: usize = 16; // 128-bit IV
     pub const KEY_SIZE: usize = 16; // 128-bit key
 
+    /// Initialize a ZUC-AEAD context from a 16-byte key and 16-byte IV.
+    ///
+    /// Errors: none.
     pub fn init(key: *const [16]u8, iv: *const [16]u8) ZUC_AEAD {
         var self: ZUC_AEAD = undefined;
         @memcpy(&self.key, key);
@@ -628,6 +718,8 @@ pub const ZUC_AEAD = struct {
     }
 
     /// Overwrite the AEAD key and IV with zeros.
+    ///
+    /// Errors: none.
     pub fn zeroize(self: *ZUC_AEAD) void {
         secure.zeroValue(ZUC_AEAD, self);
     }
@@ -662,6 +754,8 @@ pub const ZUC_AEAD = struct {
     /// Encrypt and authenticate.
     /// ciphertext must be at least plaintext.len bytes.
     /// tag must be exactly TAG_SIZE (4) bytes.
+    ///
+    /// Errors: none. Panics in debug mode when the buffers are too small.
     pub fn seal(
         self: *const ZUC_AEAD,
         plaintext: []const u8,
@@ -671,6 +765,7 @@ pub const ZUC_AEAD = struct {
     ) void {
         // Encrypt using ZUC stream cipher
         var enc_zuc = ZUC.init(&self.key, &self.iv);
+        defer enc_zuc.zeroize();
         enc_zuc.crypt(plaintext, ciphertext);
 
         // Compute MAC over additional_data || ciphertext || len(aad) || len(ct)
@@ -680,6 +775,7 @@ pub const ZUC_AEAD = struct {
         mac_iv[15] ^= 0x01; // Differentiate MAC IV from encryption IV
 
         var mac_zuc = ZUC.init(&self.key, &mac_iv);
+        defer mac_zuc.zeroize();
 
         var mac: u32 = 0;
 
@@ -705,6 +801,9 @@ pub const ZUC_AEAD = struct {
     /// Decrypt and verify authentication.
     /// Returns true if authentication succeeds, false otherwise.
     /// plaintext must be at least ciphertext.len bytes.
+    ///
+    /// Errors: none. The tag comparison is constant-time and the plaintext
+    /// buffer is only written when authentication succeeds.
     pub fn open(
         self: *const ZUC_AEAD,
         ciphertext: []const u8,
@@ -718,6 +817,7 @@ pub const ZUC_AEAD = struct {
         mac_iv[15] ^= 0x01;
 
         var mac_zuc = ZUC.init(&self.key, &mac_iv);
+        defer mac_zuc.zeroize();
 
         var mac: u32 = 0;
 
@@ -738,15 +838,12 @@ pub const ZUC_AEAD = struct {
         std.mem.writeInt(u32, &expected_tag, mac, .big);
 
         // Constant-time tag comparison
-        var diff: u8 = 0;
-        for (tag, &expected_tag) |a, b| {
-            diff |= a ^ b;
-        }
-        if (diff != 0) return false;
+        if (!secure.constantTimeEqual(&expected_tag, tag)) return false;
 
         // Decrypt
         @memcpy(plaintext[0..ciphertext.len], ciphertext);
         var dec_zuc = ZUC.init(&self.key, &self.iv);
+        defer dec_zuc.zeroize();
         dec_zuc.crypt(ciphertext, plaintext);
 
         return true;
