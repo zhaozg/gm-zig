@@ -8,6 +8,6 @@
 
 ## requirements
 
-- Must build and test pass with Zig 0.16.x and 0.17.x (see `minimum_zig_version` in build.zig.zon), download URL in https://ziglang.org/download/index.json
+- Must build and test pass with Zig 0.17.x (see `minimum_zig_version` in build.zig.zon), download URL in https://ziglang.org/download/index.json
 - All CI must pass.
 - Push PR after `zig fmt src`

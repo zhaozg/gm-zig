@@ -3,16 +3,10 @@
     .version = "0.0.0",
     .fingerprint = 0x7232914017359a7c, // Changing this has security and trust implications.
 
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
 
     .dependencies = .{
-        // zBench 0.15 requires Zig 0.17+. Keep a 0.16-compatible version for
-        // the 0.16.x build matrix; build.zig selects one by Zig version.
-        .zbench_016 = .{
-            .url = "https://github.com/hendriknielaender/zBench/archive/refs/tags/v0.13.0.tar.gz",
-            .hash = "zbench-0.13.0-YTdc7xVBAQCCMC-IdLLuotBeiNNNm8k9Pi2V4VYqrwfI",
-        },
-        .zbench_017 = .{
+        .zbench = .{
             .url = "https://github.com/hendriknielaender/zBench/archive/refs/tags/v0.15.0.tar.gz",
             .hash = "zbench-0.15.0-YTdc77dOAQAb4XlsyLbAG1h5Jtcl4jtVhiTKL-16vTfo",
         },

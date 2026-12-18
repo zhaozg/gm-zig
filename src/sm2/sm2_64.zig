@@ -18,12 +18,9 @@
 //                            if x1 & (2^256-1) < 2^255 then x1 & (2^256-1) else (x1 & (2^256-1)) - 2^256
 
 const std = @import("std");
-const mode = @import("builtin").mode; // Checked arithmetic is disabled in non-debug modes to avoid side channels
-
 const builtin = @import("builtin");
-// Checked arithmetic is disabled in non-debug modes to avoid side channels
-// (enum spelling changed between Zig 0.16.x and 0.17.x)
-const mode_is_debug = if (builtin.zig_version.minor >= 17) mode == .debug else mode == .Debug;
+// Checked arithmetic is disabled in non-debug modes to avoid side channels.
+const mode_is_debug = builtin.mode == .debug;
 inline fn cast(comptime DestType: type, target: anytype) DestType {
     @setEvalBranchQuota(10000);
     if (@typeInfo(@TypeOf(target)) == .int) {
