@@ -114,9 +114,14 @@ What stays in this library, and why:
   defence from GM/T 0003.5-style guidance rather than the optional
   public-key-infinity encodings.
 
-## Not implemented (see `ROADMAP.md` Phase 3)
+## Not implemented
 
-- SM3-CMAC, SM3-HKDF, SM3-PBKDF2, SM3-XOF
-- SM4-CFB / OFB / CCM / key wrap
-- SM2 X.509 certificate handling, PKCS#8 / SPKI / CSR
-- SM9 certificate formats and batch verification
+Nothing from the GM/T feature list is outstanding: SM3 CMAC/HKDF/PBKDF2/XOF,
+SM4 CFB/OFB/CCM/KW, SM2 X.509/CRL/CSR/PKCS#8/SPKI and SM9 batch verification all
+shipped in v0.3.0. The one item knowingly left empty is **SM9 certificate
+formats** — no GM/T standard defines one, so identities are raw byte strings and
+only the GmSSL key PEM encodings are supported (see [interop.md](interop.md)).
+
+Remaining work against the roadmap is a third-party audit and formal
+verification (`ROADMAP.md` Phase 5); the SM2 field arithmetic is the one
+performance gap left versus GmSSL's assembly.

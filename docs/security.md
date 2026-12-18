@@ -165,7 +165,8 @@ byte 31 (and of `isAllZero` with the first vs. the last byte set). The timing
 bound is deliberately loose because the test runs in debug mode on shared
 machines.
 
-See [ROADMAP.md](../ROADMAP.md) Phase 1.3.
+Tracked as Phase 1 of [ROADMAP.md](../ROADMAP.md) (constant-time
+verification), with the per-release detail in CHANGELOG.md.
 
 ## Previously reported gap (fixed)
 
