@@ -21,7 +21,6 @@ const std = @import("std");
 const mode = @import("builtin").mode; // Checked arithmetic is disabled in non-debug modes to avoid side channels
 const builtin = @import("builtin");
 // Checked arithmetic is disabled in non-debug modes to avoid side channels
-// (enum spelling changed between Zig 0.16.x and 0.17.x)
 const mode_is_debug = if (builtin.zig_version.minor >= 17) mode == .debug else mode == .Debug;
 
 inline fn cast(comptime DestType: type, target: anytype) DestType {

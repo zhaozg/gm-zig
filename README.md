@@ -1,7 +1,7 @@
 # GM-Zig
 
 [![CI](https://github.com/zhaozg/gm-zig/workflows/CI/badge.svg)](https://github.com/zhaozg/gm-zig/actions)
-[![Zig Version](https://img.shields.io/badge/zig-0.16.0+-blue.svg)](https://ziglang.org/download/)
+[![Zig Version](https://img.shields.io/badge/zig-0.17.1-blue.svg)](https://ziglang.org/download/)
 [![Repository Size](https://img.shields.io/github/repo-size/zhaozg/gm-zig)](https://github.com/zhaozg/gm-zig)
 [![Last Commit](https://img.shields.io/github/last-commit/zhaozg/gm-zig)](https://github.com/zhaozg/gm-zig/commits/main)
 [![Issues](https://img.shields.io/github/issues/zhaozg/gm-zig)](https://github.com/zhaozg/gm-zig/issues)
@@ -14,7 +14,7 @@ An implementation of the Chinese National Cryptographic Standards (GM/T) algorit
 This is a work-in-progress implementation intended for study, prototyping, and integration work. It has not been independently audited and is not production-ready.
 
 - **ZUC, SM2, SM3, SM4, SM9**: Implemented and covered by the test suite. The SM9 tests include GM/T 0044-2016 known-answer and compliance cases.
-- **Tests**: `zig build test` currently passes on Zig 0.16.0 and 0.17.1 (190 tests in this checkout). Passing tests do not imply complete standards conformance or security.
+- **Tests**: `zig build test` currently passes on Zig 0.17.1 (190 tests in this checkout). Passing tests do not imply complete standards conformance or security.
 - **Standards**: The code follows the GM/T specifications where implemented, but no third-party conformance or security certification has been performed.
 - **Performance**: See [docs/performance.md](docs/performance.md) for the current ReleaseFast SM9 measurements.
 - **ZUC modes**: See [docs/zuc.md](docs/zuc.md) for ZUC-128/256, EEA3, and EIA3 usage.
@@ -70,10 +70,10 @@ The code uses Zig's compile-time checks and, in some paths, constant-time compar
 
 ### Prerequisites
 
-- Zig 0.16.x or 0.17.x
+- Zig 0.17.x
 - Git (for cloning the repository)
 
-Benchmarks use zBench 0.13.0 on Zig 0.16.x and zBench 0.15.0 on Zig 0.17.x; `build.zig` selects the version automatically.
+Benchmarks use zBench 0.15.0.
 
 ### Installation
 
@@ -218,7 +218,7 @@ zig build bench -- --list --filter ZUC
 > - `-l, --list` - List all available benchmarks (optionally filtered)
 > - `-h, --help` - Show help message
 >
-> On Zig 0.16.x these can be passed through `zig build bench -- ...`. On Zig 0.17.x the build system does not forward `--` arguments to the benchmark step, so run the installed binary directly instead: `./zig-out/bin/bench --list`.
+> Run the installed benchmark binary directly when passing arguments: `./zig-out/bin/bench --list`. The build system does not forward `--` arguments to the benchmark step.
 
 ## 📚 API Documentation
 
