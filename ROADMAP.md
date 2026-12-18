@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current Version:** 0.3.0 (v0.1.0, v0.2.0 tagged) | **Zig:** 0.17.x | **Tests:** 375+ passing
+> **Current Version:** 0.4.0 in development (v0.1.0, v0.2.0, v0.3.0 tagged) | **Zig:** 0.17.x | **Tests:** 390+ passing
 
 ---
 
@@ -147,8 +147,9 @@
 
 > **Goal:** Fill in missing algorithm features for full GM/T standard compliance.
 >
-> **Status:** complete except for the two items noted as not applicable
-> (SM9 certificate format, Miller-loop projective rewrite — see below).
+> **Status:** complete and tagged `v0.3.0` (2026-12-18), except for the two
+> items noted as not applicable (SM9 certificate format) or deferred
+> (Miller-loop projective rewrite — carried into Phase 4).
 
 #### 3.1 SM3 Enhancements
 - [x] Add CMAC mode (GM/T 0004-2012) — GM/T 0004 defines only the hash and HMAC, so `sm3.CMAC`/`sm3.cmac` is the SP 800-38B CMAC structure instantiated over the SM3 compression function used as a keyed PRF (documented in the source); the interoperable CMAC is `sm4.SM4_CMAC`. Vectors from an independent reference implementation (`sm3_modes_test.zig`)
@@ -406,4 +407,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (to be created in Phase 2).
 
 ---
 
-*Last updated: 2026-12-18 (Phase 3 complete)*
+*Last updated: 2026-12-18 (v0.3.0 tagged; Phase 4 in progress)*

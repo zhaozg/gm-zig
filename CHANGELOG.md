@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0] - unreleased
+## [0.3.0] - 2026-12-18
 
 Phase 3 of `ROADMAP.md`: standard-compliance features missing from v0.2.0 —
 the SM3/SM4 constructions and modes, the SM2 key and certificate formats, and
