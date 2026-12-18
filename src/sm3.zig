@@ -262,3 +262,16 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
 }
 
 // 优化的性能测试函数
+
+/// Library version of this module (shared with the rest of `gmlib`).
+pub const version = @import("version.zig").current;
+
+/// Library version rendered as `"major.minor.patch"`.
+pub const version_string = @import("version.zig").string;
+
+/// Return the library version as a newly allocated string.
+///
+/// Errors: `OutOfMemory`.
+pub fn getVersion(allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+    return allocator.dupe(u8, version_string);
+}

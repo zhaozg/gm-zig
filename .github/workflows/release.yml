@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify tagged commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.17.1'
+
+      - name: Check version consistency
+        run: bash scripts/check_version.sh
+
+      - name: Constant-time lint
+        run: bash scripts/ct_lint.sh
+
+      - name: Security lint
+        run: bash scripts/security_lint.sh
+
+      - name: Run tests
+        run: zig build test --summary all
+
+      - name: Check code format
+        run: zig fmt --check build.zig src
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+
+          # Prepend the CHANGELOG section for this version to the generated notes.
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { printing = 1; next }
+            printing && /^## \[/ { exit }
+            printing { print }
+          ' CHANGELOG.md > release-notes.md || true
+
+          gh release create "$tag" \
+            --verify-tag \
+            --title "gm-zig $tag" \
+            --generate-notes
+
+          if [ -s release-notes.md ]; then
+            {
+              cat release-notes.md
+              echo
+              echo "---"
+              echo
+              gh release view "$tag" --json body -q .body || true
+            } > combined-notes.md
+            gh release edit "$tag" --notes-file combined-notes.md
+          fi

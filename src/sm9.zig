@@ -17,13 +17,17 @@ pub const Signature = mod.Signature;
 pub const Ciphertext = mod.Ciphertext;
 pub const KeyExchangeRole = mod.KeyExchangeRole;
 
-pub const version = .{ .major = 1, .minor = 0, .patch = 0, .pre_release = "alpha" };
+/// Library version of the SM9 module (shared with the rest of `gmlib`).
+pub const version = @import("version.zig").current;
 
-/// Format the library version as `"major.minor.patch-pre_release"`.
+/// Library version rendered as `"major.minor.patch"`.
+pub const version_string = @import("version.zig").string;
+
+/// Return the library version as a newly allocated string.
 ///
 /// Errors: `OutOfMemory`.
 pub fn getVersion(allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
-    return std.fmt.allocPrint(allocator, "{}.{}.{}-{s}", .{ version.major, version.minor, version.patch, version.pre_release });
+    return allocator.dupe(u8, version_string);
 }
 
 pub const info = .{

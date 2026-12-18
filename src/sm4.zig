@@ -1,6 +1,5 @@
 const std = @import("std");
 const assert = std.debug.assert;
-const print = std.debug.print;
 const builtin = @import("builtin");
 const secure = @import("secure.zig");
 
@@ -776,3 +775,16 @@ test "SM4 Known Answer Test" {
 }
 
 // 性能测试函数
+
+/// Library version of this module (shared with the rest of `gmlib`).
+pub const version = @import("version.zig").current;
+
+/// Library version rendered as `"major.minor.patch"`.
+pub const version_string = @import("version.zig").string;
+
+/// Return the library version as a newly allocated string.
+///
+/// Errors: `OutOfMemory`.
+pub fn getVersion(allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+    return allocator.dupe(u8, version_string);
+}

@@ -12,6 +12,20 @@ pub const sm2 = @import("./sm2.zig");
 pub const sm9 = @import("./sm9.zig");
 pub const zuc = @import("./zuc.zig");
 pub const secure = @import("./secure.zig");
+pub const version_info = @import("./version.zig");
+
+/// Library version (see `version_info.Version`).
+pub const version = version_info.current;
+
+/// Library version rendered as `"major.minor.patch"`, e.g. `"0.1.0"`.
+pub const version_string = version_info.string;
+
+/// Return the library version as a newly allocated string.
+///
+/// Errors: `OutOfMemory`.
+pub fn getVersion(allocator: std.mem.Allocator) std.mem.Allocator.Error![]u8 {
+    return allocator.dupe(u8, version_string);
+}
 
 /// Unified error taxonomy for the public API.
 ///
