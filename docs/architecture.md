@@ -168,3 +168,16 @@ The freestanding WASM target skips the benchmark executable: it needs
 `std.Io.Threaded`, which does not exist without an OS. `src/wasm.zig` passes
 `undefined` as the `std.Io` argument because the WASM RNG (`wasmRng.zig`) is
 JS-seeded and never touches `io`.
+
+## Hot paths
+
+- `sm3.hashMany` duplicates the compression function over `@Vector(L, u32)`
+  lanes (`L` from `builtin.cpu.features`), so batch hashing is portable SIMD
+  with no intrinsics.
+- `sm4.SM4_GCM` keeps an 8-bit Shoup table and a compile-time reduction table
+  for the bits a byte shift discards.
+- `sm9/pairing_bn.zig` runs the Miller loop in Jacobian coordinates on the
+  twist and multiplies by sparse line functions; `pairingReference` is the
+  original all-`Fp12` implementation, kept as the test oracle.
+- `sm2/group.zig` keeps both window tables in Jacobian coordinates (normalising
+  them costs a field inversion) and uses the fixed-base comb for the generator.

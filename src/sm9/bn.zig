@@ -338,8 +338,6 @@ fn selectG2Jac(bit: u1, a: G2Jac, b: G2Jac) G2Jac {
 
 /// See `g1Mul`: the control flow does not depend on `k`.
 pub fn g2Mul(k: Fp, p: G2) G2 {
-    if (f2Eq(p.x, P2.x) and f2Eq(p.y, P2.y)) return g2MulFixed(k);
-
     var r = G2Jac{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
     var i: usize = 256;
     while (i > 0) {
@@ -426,10 +424,6 @@ fn selectG1Jac(bit: u1, a: G1Jac, b: G1Jac) G1Jac {
 /// addition result is picked with a mask instead of a branch. Used with
 /// private keys and nonces, so it must not leak bit values through timing.
 pub fn g1Mul(k: Fp, p: G1) G1 {
-    // The combination table only exists for the generator; the test is on a
-    // public point, so the branch leaks nothing about `k`.
-    if (p.x == P1.x and p.y == P1.y) return g1MulFixed(k);
-
     var r = G1Jac{ .x = 0, .y = 0, .z = 0 };
     var i: usize = 256;
     while (i > 0) {
@@ -804,7 +798,11 @@ fn ensureG1Table() void {
 /// The digit of each window is looked up by scanning the whole window with
 /// `selectFp`, and the addition result is picked with a mask when the digit is
 /// zero, so neither the table access nor the addition count depends on `k`.
-fn g1MulFixed(k: Fp) G1 {
+///
+/// The table is built from the generator on first use (a 1024-point table and
+/// one batch inversion), which is why this is separate from `g1Mul`: callers
+/// that know the base is `P1` say so.
+pub fn g1MulFixed(k: Fp) G1 {
     ensureG1Table();
     var r = G1Jac{ .x = 0, .y = 0, .z = 0 };
     var w: usize = 0;
@@ -868,7 +866,7 @@ fn ensureG2Table() void {
 }
 
 /// `k * P2` from the comb table (see `g1MulFixed`).
-fn g2MulFixed(k: Fp) G2 {
+pub fn g2MulFixed(k: Fp) G2 {
     ensureG2Table();
     var r = G2Jac{ .x = f2Zero(), .y = f2Zero(), .z = f2Zero() };
     var w: usize = 0;

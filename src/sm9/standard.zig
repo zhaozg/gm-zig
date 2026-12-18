@@ -149,13 +149,13 @@ fn wBytes(w: bn.Fp12) [384]u8 {
 
 /// Errors: none. Returns the signing master key pair derived from `private_key`.
 pub fn signMaster(private_key: bn.Fp) SignMaster {
-    return .{ .private_key = private_key, .public_key = bn.g2Mul(private_key, bn.P2) };
+    return .{ .private_key = private_key, .public_key = bn.g2MulFixed(private_key) };
 }
 
 /// Errors: none. Returns the encryption master key pair derived from
 /// `private_key`.
 pub fn encryptMaster(private_key: bn.Fp) EncryptMaster {
-    return .{ .private_key = private_key, .public_key = bn.g1Mul(private_key, bn.P1) };
+    return .{ .private_key = private_key, .public_key = bn.g1MulFixed(private_key) };
 }
 
 /// Extract a signing private key for `id`.
@@ -167,7 +167,7 @@ pub fn signUserKey(allocator: std.mem.Allocator, master: SignMaster, id: []const
     const t1 = addN(x, master.private_key);
     if (t1 == 0) return Error.InvalidKey;
     const t2 = mulN(master.private_key, invN(t1));
-    return bn.g1Mul(t2, bn.P1);
+    return bn.g1MulFixed(t2);
 }
 
 /// Extract an encryption private key for `id`.
@@ -179,7 +179,7 @@ pub fn encryptUserKey(allocator: std.mem.Allocator, master: EncryptMaster, id: [
     const t1 = addN(x, master.private_key);
     if (t1 == 0) return Error.InvalidKey;
     const t2 = mulN(master.private_key, invN(t1));
-    return bn.g2Mul(t2, bn.P2);
+    return bn.g2MulFixed(t2);
 }
 
 /// Sign with an explicit nonce. `r` must be in [1, N-1].
@@ -280,7 +280,7 @@ fn verifyWithPrecomputed(
     const t = pairing.f12Pow(g, h);
 
     const h1x = try h1(allocator, id, 0x01);
-    const p = bn.g2Add(bn.g2Mul(h1x, bn.P2), master_public);
+    const p = bn.g2Add(bn.g2MulFixed(h1x), master_public);
     const u = pairing.pairing(signature.S, p);
     const w = bn.f12Mul(u, t);
     const h2x = try h2(allocator, message, &wBytes(w));
@@ -312,7 +312,7 @@ pub fn encrypt(
     if (r == 0 or r >= bn.N) return Error.InvalidNonce;
 
     const h1x = try h1(allocator, id, 0x03);
-    const q = bn.g1Add(bn.g1Mul(h1x, bn.P1), master_public);
+    const q = bn.g1Add(bn.g1MulFixed(h1x), master_public);
     const c1 = bn.g1Mul(r, q);
     const c1_bytes = g1Bytes(c1);
 
@@ -398,7 +398,7 @@ pub fn keyExchangeBegin(
 ) Error!bn.G1 {
     if (r == 0 or r >= bn.N) return Error.InvalidNonce;
     const h1x = try h1(allocator, peer_id, 0x03);
-    const q = bn.g1Add(bn.g1Mul(h1x, bn.P1), master_public);
+    const q = bn.g1Add(bn.g1MulFixed(h1x), master_public);
     return bn.g1Mul(r, q);
 }
 

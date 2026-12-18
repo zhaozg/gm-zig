@@ -29,7 +29,7 @@ pub const Version = struct {
 /// `CHANGELOG.md`.
 pub const current: Version = .{
     .major = 0,
-    .minor = 3,
+    .minor = 4,
     .patch = 0,
     .pre_release = null,
 };
@@ -48,7 +48,8 @@ fn render(comptime v: Version) []const u8 {
 
 test "version string matches the version struct" {
     const testing = std.testing;
-    try testing.expect(std.mem.startsWith(u8, string, "0.3.0"));
+    // Keep this in step with `current` (and `build.zig.zon`).
+    try testing.expect(std.mem.startsWith(u8, string, "0.4.0"));
     try testing.expectEqual(@as(u32, 0), current.major);
     try testing.expectEqualStrings("1.2.3", render(.{ .major = 1, .minor = 2, .patch = 3 }));
     try testing.expectEqualStrings("1.2.3-rc1", render(.{ .major = 1, .minor = 2, .patch = 3, .pre_release = "rc1" }));

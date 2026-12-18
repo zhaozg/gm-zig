@@ -7,6 +7,79 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - unreleased
+
+Phase 4 of `ROADMAP.md`: performance. Every change below is portable Zig — no
+assembly, no target intrinsics — and each one is measured against the previous
+release in [docs/performance.md](docs/performance.md).
+
+### Changed
+
+- **SM9 pairing (`sm9/pairing_bn.zig`)**: the Miller loop keeps the running
+  point in Jacobian coordinates on the twist instead of the affine `Fp12`
+  curve, and multiplies by sparse line functions (three non-zero `Fp2`
+  coefficients out of twelve, 13 `Fp2` multiplications instead of 18). Both
+  remove a field inversion per loop bit. The old all-`Fp12` implementation is
+  kept as a test oracle: the two produce the identical pairing. `f12Pow` now
+  uses constant-time 4-bit windows (334 `Fp12` products instead of 512). The
+  pairing is now 0.28x of GmSSL's time (i.e. ~3.6x faster).
+  *ReleaseFast: pairing 8.99 → 2.09 ms, key extract 531 → 50 us, sign 15.2 →
+  4.0 ms, verify 26.8 → 5.7 ms, encrypt 14.7 → 3.8 ms, decrypt 9.9 → 2.1 ms.*
+- **SM9 `bn.zig`**: `montMul` is an unrolled CIOS loop with a branchless final
+  subtraction; `f4Mul`/`f4ByV` multiply by `u`/`v` with a swap and a doubling
+  instead of a full product (`f2MulU`, `f4ByV`); the group laws use
+  doublings/triplings in place of field multiplications by 2/3/4/8. The
+  fixed-base comb tables for `P1`/`P2` — dead code until now — are exported as
+  `g1MulFixed`/`g2MulFixed` with a constant-time table scan, and the SM9
+  operations use them where the base is the generator. The one-time table build
+  uses an atomic spin lock (`std.Thread.Mutex` is gone in Zig 0.17).
+- **SM2 (`sm2/group.zig`, `sm2/keypair.zig`)**: `affineCoordinates` skips the
+  inversion when `z == 1`; the constant-time window table and the public wNAF
+  table stay in Jacobian coordinates (normalising them costs a 15 us field
+  inversion, more than the extra multiplications); the doubling computes
+  `3(X-Z²)(X+Z²)` with additions instead of a field multiplication by 3;
+  `KeyPair` stores the public key in affine form once so that the `Z_A` hash
+  of every later `sign`/`verify` is inversion-free.
+  *ReleaseFast: verify 225 → 160 us, encrypt 210 → 164 us, decrypt 184 →
+  125 us.*
+- **SM4-GCM (`sm4.zig`)**: the 4-bit Shoup GHASH table became an 8-bit table
+  plus a compile-time reduction table for the eight bits a byte shift pushes
+  out of the register — one reduction lookup and one table lookup per byte
+  instead of four `mulX` calls and a lookup per nibble. `SM4_GCM.table` is now
+  `[256]u128`.
+  *ReleaseFast: GCM 64 KB 1.28 → 0.81 ms, 1 KB 20.3 → 13.2 us (~1.55x).*
+- **ZUC (`zuc.zig`)**: `generateKeystream` keeps the LFSR, `R1` and `R2` in
+  locals for the whole batch and steps the LFSR as a ring buffer, so nothing is
+  shifted per word; groups of 16 words return the ring to its starting
+  alignment, which makes every tap index a compile-time constant. `crypt` XORs
+  whole words instead of bytes.
+  *ReleaseFast: crypt 64 KB 192 → 174 us, keystream 1.38 → 1.12 us.*
+
+### Added
+
+- **`sm3.hashMany` / `sm3.simd_lanes`**: multi-buffer SM3 — many equal-length
+  messages hashed with one vectorised compression function
+  (`@Vector(simd_lanes, u32)`). The lane count is chosen at compile time from
+  the target's CPU features: 8 lanes with AVX2, 4 otherwise (SSE2, NEON, WASM
+  `v128`). Eight 1 KB messages take 6.4 us instead of 28.4 us (4.4x).
+- **Interoperability benchmarks**: `scripts/bench_tongsuo_all.c` (Tongsuo
+  8.5.0 / OpenSSL 3.5.4 EVP) and `scripts/bench_bouncycastle/BenchGM.java`
+  (Bouncy Castle 1.67 lightweight API) measure the same operations and
+  iteration counts as `scripts/bench_gmssl_all.c`; the numbers are tabulated in
+  [docs/performance.md](docs/performance.md).
+- Benchmark `SM3 many 1K` for the multi-buffer path.
+
+### Notes
+
+- Simultaneous double-base multiplication for SM2 verification was evaluated
+  and **not** adopted: the fixed-base comb already produces `s*G` with no
+  doublings at all, so an interleaved wNAF chain would give back the 256
+  doublings of `t*P` but add ~43 mixed additions for `G`; measured slower.
+  `mulDoubleBasePublic` documents this.
+- SIMD is done with Zig's portable `@Vector`; target intrinsics (CLMUL GHASH,
+  AVX2/NEON SM4 block batches) are not used, so the code builds and runs on
+  every target the test matrix covers.
+
 ## [0.3.0] - 2026-12-18
 
 Phase 3 of `ROADMAP.md`: standard-compliance features missing from v0.2.0 —
@@ -177,7 +250,8 @@ complete.
 - All authentication comparisons use constant-time helpers, guarded by
   `scripts/ct_lint.sh` and `test "Constant-time properties"`.
 
-[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/zhaozg/gm-zig/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/zhaozg/gm-zig/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/zhaozg/gm-zig/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/zhaozg/gm-zig/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/zhaozg/gm-zig/releases/tag/v0.1.0

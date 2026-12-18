@@ -60,6 +60,11 @@ re-implemented:
 | `UTCTime` / `GeneralizedTime` decoding (`der.parseTime`) | `std.crypto.Certificate.parseTime` — the tag selects the time type, `UTCTime` must be 13 bytes, fractional seconds in `GeneralizedTime` are tolerated |
 | Hostname matching (`Certificate.verifyHostName`) | `std.crypto.Certificate.Parsed.verifyHostName` (RFC 6125 exact/wildcard matching, `iPAddress`, common-name fallback) |
 
+SIMD is expressed with Zig's portable `@Vector` (`sm3.hashMany`); the lane
+count is read from `builtin.cpu.features` at compile time (8 with AVX2, 4
+otherwise). No target intrinsics or inline assembly are used, so the same
+source builds for every target in the test matrix.
+
 What stays in this library, and why:
 
 - **The DER reader and writer.** std has no encoder, and

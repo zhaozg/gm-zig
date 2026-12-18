@@ -49,6 +49,7 @@ The code uses Zig's compile-time checks and, in authentication paths, constant-t
   - PKCS#8 private keys and SPKI public keys (DER/PEM, byte-compatible with OpenSSL)
   - X.509 v3 certificates and PKCS#10 requests (build, parse, verify), CRL parsing
   - `subjectAltName` / hostname matching (`verifyHostName`, RFC 6125), shared with `std.crypto.Certificate`
+  - Multi-buffer hashing (`sm3.hashMany`): 4 or 8 messages in one `@Vector` pass, lane count from the target's CPU features
   - SM2-with-SM3 (`1.2.156.10197.1.501`), interoperable with OpenSSL and GmSSL
 
 - **🔗 SM3 Cryptographic Hash Function**

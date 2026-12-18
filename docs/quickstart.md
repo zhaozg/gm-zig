@@ -167,6 +167,14 @@ with the empty SM2 identity, which is what OpenSSL uses for X.509 — see
 [interop.md](interop.md)). CRLs (`x509.Crl`) and PKCS#10 requests
 (`x509.CsrBuilder`) follow the same pattern.
 
+For batch hashing, `sm3.hashMany` runs `sm3.simd_lanes` messages through one
+vectorised compression function (all messages must have the same length):
+
+```zig
+var digests: [4][32]u8 = undefined;
+try gmlib.sm3.hashMany(&.{ msg_a, msg_b, msg_c, msg_d }, &digests);
+```
+
 Add a `subjectAltName` when the certificate names hosts, and check a peer with
 `verifyHostName` (the matching is `std.crypto.Certificate.Parsed.verifyHostName`,
 so it agrees with `openssl verify -verify_hostname`):

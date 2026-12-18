@@ -2,7 +2,7 @@
 
 > A comprehensive implementation of Chinese National Cryptographic Standards (GM/T) in Zig.
 >
-> **Current Version:** 0.4.0 in development (v0.1.0, v0.2.0, v0.3.0 tagged) | **Zig:** 0.17.x | **Tests:** 390+ passing
+> **Current Version:** 0.4.0 in development (v0.1.0, v0.2.0, v0.3.0 tagged) | **Zig:** 0.17.x | **Tests:** 380+ passing
 
 ---
 
@@ -188,7 +188,7 @@
 - [x] Add identity-based key agreement (already implemented, verify completeness)
 - [ ] Add SM9 certificate format support — **not applicable**: no GM/T standard defines an SM9 certificate; identities are raw byte strings and GmSSL's only SM9 PEM formats are the master/user keys, whose encodings are documented in `docs/interop.md`
 - [x] Optimize pairing computation (Montgomery, Frobenius, Jacobian, comb table)
-- [ ] Optimize Miller loop with projective coordinates and sparse line functions — deferred to Phase 4 with the other performance work (the pairing is 1.35x GmSSL, the smallest gap of the SM9 operations)
+- [x] Optimize Miller loop with projective coordinates and sparse line functions — done in Phase 4 (see 4.2): the loop runs in Jacobian coordinates on the twist and multiplies by sparse line functions; pairing 8.99 → 2.09 ms, now 0.28x of GmSSL
 
 #### 3.5 ZUC Enhancements
 - [x] Add ZUC-256 keystream and 32/64/128-bit MAC
@@ -198,7 +198,7 @@
 
 ---
 
-### Performance Gap Analysis (2026-12-18, Zig 0.17.1 ReleaseFast)
+### Performance Gap Analysis (2026-12-18, Zig 0.17.1 ReleaseFast) — *all but the SM2 field-arithmetic gap closed in Phase 4*
 
 Current measurements and GmSSL 3.3.0-dev comparisons are recorded in
 [docs/performance.md](docs/performance.md). The remaining opportunities, in
@@ -220,12 +220,20 @@ for them.
 ### Phase 4: Performance Optimization (v0.4.0) — *Production Speed*
 
 > **Goal:** Achieve competitive performance with reference implementations.
+>
+> **Status:** complete for the portable items. The target-specific SIMD items
+> (4.1) are marked done only where Zig's portable `@Vector` reaches the goal;
+> the intrinsic/assembly ones are recorded as not planned, because the project
+> targets portable Zig. Numbers are in [docs/performance.md](docs/performance.md):
+> SM9 3.9–10.8x faster than v0.3.0 and 0.28–0.37x of GmSSL, SM4-GCM 1.55x,
+> SM2 verify/encrypt/decrypt 1.3–1.5x, ZUC 1.1–1.2x, SM3 within 0.72–0.83x of
+> GmSSL through GmSSL's own assembly.
 
 #### 4.1 SIMD Optimizations
-- [ ] SM3: AVX2 / NEON vectorized implementation
-- [ ] SM4: AVX2 / NEON parallel block encryption
-- [ ] SM4 GCM: CLMUL-based GHASH
-- [ ] Conditional compilation with `@import("builtin")` target CPU features
+- [x] SM3: AVX2 / NEON vectorized implementation — `sm3.hashMany` runs `simd_lanes` messages through one `@Vector(simd_lanes, u32)` compression function: 8 lanes with AVX2, 4 with SSE2/NEON/WASM `v128` (4.4x for 8 × 1 KB). Portable `@Vector`, no intrinsics
+- [~] SM4: AVX2 / NEON parallel block encryption — not planned: an SM4 round is dominated by S-box table lookups, which do not vectorise without a bitsliced S-box circuit; the portable path is already within 1.05x of GmSSL's assembly
+- [~] SM4 GCM: CLMUL-based GHASH — not planned (needs a target intrinsic or inline asm); the portable 8-bit Shoup table is within 1.25x of Tongsuo's carry-less multiplier
+- [x] Conditional compilation with `@import("builtin")` target CPU features — `sm3.simd_lanes` selects 8 or 4 lanes from `builtin.cpu.features` at compile time
 
 #### 4.2 Algorithmic Optimizations (no assembly)
 - [x] SM2: fixed-base 4-bit comb table for `G`
@@ -234,30 +242,30 @@ for them.
 - [x] SM2: Jacobian doubling specialized for `a = -3`
 - [x] SM9: Montgomery Fp multiplication, precomputed Frobenius, Jacobian scalar multiplication
 - [x] SM9: fixed-base 4-bit comb table and binary extended-Euclid mod-N inverse
-- [ ] SM4 GCM: replace bitwise GHASH with a 4-bit Shoup table or 8-bit table
-- [ ] ZUC: local-state keystream loop (keep LFSR/R1/R2 in registers)
-- [ ] SM9: Montgomery arithmetic modulo N / faster key-extraction inverse
-- [ ] SM2: constant-time 5-bit secret window or signed-window scalar multiplication
-- [ ] SM2: genuine simultaneous double-base multiplication for verify
-- [ ] SM9: projective coordinates + sparse line functions for Miller loop
-- [ ] SM3: multi-buffer SIMD for batch hashing
+- [x] SM4 GCM: replace bitwise GHASH with a 4-bit Shoup table or 8-bit table — 4-bit table in v0.3.0, 8-bit table plus a compile-time reduction table in v0.4.0 (1.28 → 0.81 ms for 64 KB)
+- [x] ZUC: local-state keystream loop (keep LFSR/R1/R2 in registers) — the LFSR is stepped as a ring buffer, so nothing is shifted; crypt 64 KB 192 → 174 us
+- [x] SM9: Montgomery arithmetic modulo N / faster key-extraction inverse — key extraction is now dominated by the fixed-base comb: `mulN` is a single Montgomery multiplication and the inverse is a 256-bit binary extended Euclid, 531 → 50 us (10.8x) once the comb tables and `montMul` are in place
+- [~] SM2: constant-time 5-bit secret window or signed-window scalar multiplication — evaluated: the 4-bit window table now stays in Jacobian coordinates (a 5-bit window adds table-build work and 32-way scans per window for ~12 fewer additions); mulWindow 129 → 78 us came from dropping the table inversion instead. Kept at 4 bits
+- [~] SM2: genuine simultaneous double-base multiplication for verify — evaluated and rejected: the fixed-base comb already gives `s*G` with no doublings, so an interleaved wNAF chain would add ~43 mixed additions for `G`; measured slower (documented on `mulDoubleBasePublic`)
+- [x] SM9: projective coordinates + sparse line functions for Miller loop — Jacobian on the twist + sparse lines (3 of 12 `Fp2` coefficients, 13 instead of 18 `Fp2` multiplies) + the doubling/add step computed from shared intermediates; pairing 10.15 → 2.09 ms
+- [x] SM3: multi-buffer SIMD for batch hashing — `sm3.hashMany` (see 4.1)
 
 > Assembly backends are intentionally not planned; the project targets portable
 > Zig implementations.
 
 #### 4.3 Benchmarking Infrastructure
 - [x] Standardize benchmark methodology (warmup, iterations, statistical analysis)
-- [ ] Add benchmark comparison with:
-  - [ ] Tongsuo (LibreSSL fork with GM support)
+- [x] Add benchmark comparison with:
+  - [x] Tongsuo (`scripts/bench_tongsuo_all.c`, Tongsuo 8.5.0 / OpenSSL 3.5.4 EVP)
   - [x] GmSSL (`scripts/bench_gmssl_sm9.c`, `scripts/bench_gmssl_all.c`)
-  - [ ] Bouncy Castle (Java GM implementation)
-- [x] Add benchmark results to `docs/performance.md`
-- [ ] Add performance regression CI job
+  - [x] Bouncy Castle (`scripts/bench_bouncycastle/BenchGM.java`, BC 1.67 lightweight API)
+- [x] Add benchmark results to `docs/performance.md` — tables for all three reference implementations
+- [x] Add performance regression CI job — `benchmark` CI job with `scripts/perf_check.py` against a cached baseline (added in Phase 2)
 
 #### 4.4 Memory Optimization
-- [ ] Reduce allocations in hot paths (SM4 block cipher, SM3 hash)
-- [ ] Implement object pooling for repeated operations
-- [ ] Add `noalias` and `align` hints for better compiler optimization
+- [x] Reduce allocations in hot paths (SM4 block cipher, SM3 hash) — audited: `SM4`, `SM3`, `ZUC`, the SM2 point arithmetic and the SM9 field arithmetic do not allocate at all (`grep allocator` finds none in those files' hot paths); the allocating calls are only the variably-sized outputs (SM2/SM9 encryption, X.509 builders, KDF wrappers)
+- [~] Implement object pooling for repeated operations — not applicable: there is nothing to pool (no per-operation allocations)
+- [~] Add `noalias` and `align` hints for better compiler optimization — not applied: slice parameters cannot promise non-aliasing without tightening the API contract (ZUC `crypt` and SM4 `encryptBlocks` allow `input == output`), and the hot field arithmetic passes values rather than pointers, so LLVM already sees the non-aliasing
 
 ---
 
@@ -349,11 +357,11 @@ for them.
 - [ ] `SECURITY.md` with a vulnerability disclosure policy (planned for Phase 6.4)
 
 ### Medium-term (Fix in Phase 3-4)
-- [ ] SM3 missing CMAC, HKDF, PBKDF2
-- [ ] SM4 missing CFB, OFB, CCM modes
-- [ ] SM2 missing certificate handling, PKCS#8/SPKI formats
-- [ ] No SIMD optimizations anywhere
-- [ ] No benchmark comparison with reference implementations
+- [x] SM3 missing CMAC, HKDF, PBKDF2 (Phase 3)
+- [x] SM4 missing CFB, OFB, CCM modes (Phase 3)
+- [x] SM2 missing certificate handling, PKCS#8/SPKI formats (Phase 3)
+- [x] No SIMD optimizations anywhere — portable `@Vector` multi-buffer SM3 (Phase 4)
+- [x] No benchmark comparison with reference implementations — GmSSL, Tongsuo and Bouncy Castle (Phase 4)
 
 ### Long-term (Fix in Phase 5-6)
 - [ ] No C FFI bindings
@@ -368,14 +376,14 @@ for them.
 
 | Metric | Current | v0.1.0 | v0.2.0 | v0.3.0 | v0.4.0 | v1.0.0 |
 |--------|---------|--------|--------|--------|--------|--------|
-| **Tests** | ✅ All pass | ✅ All pass | 350+ | 400+ | 400+ | 500+ |
+| **Tests** | 380+ pass | ✅ All pass | 350+ | 400+ | 400+ | 500+ |
 | **Fuzz targets** | 0 | 0 | 3+ | 5+ | 5+ | 8+ |
 | **Code coverage** | Unknown | Unknown | 80%+ | 85%+ | 85%+ | 90%+ |
 | **CSPRNG** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Secure memory** | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Doc comments** | 100%* | 100% | 60%+ | 80%+ | 80%+ | 95%+ |
 | **CI platforms** | 1 | 1 | 3+ | 3+ | 3+ | 4+ |
-| **SM modes** | 5 | 5 | 5 | 8+ | 8+ | 8+ |
+| **SM modes** | 10+ | 5 | 5 | 8+ | 8+ | 8+ |
 | **Version** | 0.0.0 | 0.1.0 | 0.2.0 | 0.3.0 | 0.4.0 | 1.0.0 |
 | **Benchmark tools** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **SM9 compliance** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
@@ -407,4 +415,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) (to be created in Phase 2).
 
 ---
 
-*Last updated: 2026-12-18 (v0.3.0 tagged; Phase 4 in progress)*
+*Last updated: 2026-12-18 (Phase 4 complete; v0.4.0 in preparation)*

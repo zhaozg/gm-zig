@@ -63,47 +63,198 @@ Selected current numbers (second 0.17.1 run):
 ## Comparison with GmSSL 3.3.0-dev
 
 GmSSL `3.3.0-dev.1183` was benchmarked with the C harnesses in `scripts/` on the
-same machine.
+same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 ### SM9
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| pairing | 7.5 ms | 10.12 ms | 1.35x |
-| key extraction | 0.135 ms | 0.407 ms | 3.0x |
-| sign | 11.4 ms | 11.41 ms | 1.00x |
-| verify | 20.6 ms | 27.73 ms | 1.35x |
-| encrypt (32 B) | 12.3 ms | 11.95 ms | 0.97x |
-| decrypt (32 B) | 7.5 ms | 10.66 ms | 1.42x |
+| pairing | 7.5 ms | 2.09 ms | **0.28x** |
+| key extraction | 0.135 ms | 0.050 ms | **0.37x** |
+| sign | 11.4 ms | 4.00 ms | **0.35x** |
+| verify | 20.6 ms | 5.71 ms | **0.28x** |
+| encrypt (32 B) | 12.3 ms | 3.82 ms | **0.31x** |
+| decrypt (32 B) | 7.5 ms | 2.15 ms | **0.29x** |
 
 ### SM3 / SM4 / ZUC
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| SM3 64 B | 0.530 µs | 0.469 µs | 0.88x |
-| SM3 1 KB | 4.23 µs | 3.85 µs | 0.91x |
-| SM3 64 KB | 254.8 µs | 227.4 µs | 0.89x |
-| SM3 1 MB | 4.36 ms | 4.04 ms | 0.93x |
-| SM4 ECB encrypt 1 KB | 6.94 µs | 8.17 µs | 1.18x |
-| SM4 ECB encrypt 64 KB | 451.9 µs | 511.4 µs | 1.13x |
-| SM4 ECB encrypt 1 MB | 7.14 ms | 8.50 ms | 1.19x |
-| ZUC crypt 1 KB | 2.67 µs | 4.13 µs | 1.54x |
-| ZUC crypt 64 KB | 148.8 µs | 243.0 µs | 1.63x |
+| SM3 64 B | 0.530 µs | 0.44 µs | 0.83x |
+| SM3 1 KB | 4.23 µs | 3.50 µs | 0.83x |
+| SM3 64 KB | 254.8 µs | 199.8 µs | 0.78x |
+| SM3 1 MB | 4.36 ms | 3.15 ms | 0.72x |
+| SM4 ECB encrypt 1 KB | 6.94 µs | 7.30 µs | 1.05x |
+| SM4 ECB encrypt 64 KB | 451.9 µs | 438.6 µs | 0.97x |
+| SM4 ECB encrypt 1 MB | 7.14 ms | 7.00 ms | 0.98x |
+| ZUC crypt 1 KB | 2.67 µs | 3.42 µs | 1.28x |
+| ZUC crypt 64 KB | 148.8 µs | 173.6 µs | 1.17x |
 
 ### SM2
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 26.1 µs | 3.3x |
-| sign | 85.0 µs | 78.2 µs | 0.92x |
-| verify | 66.9 µs | 228 µs | 3.4x |
-| encrypt (32 B) | 72.4 µs | 238 µs | 3.3x |
-| decrypt (32 B) | 60.3 µs | 184 µs | 3.1x |
+| key generation | 7.86 µs | 20.8 µs | 2.6x |
+| sign | 85.0 µs | 71.8 µs | 0.84x |
+| verify | 66.9 µs | 153 µs | 2.3x |
+| encrypt (32 B) | 72.4 µs | 164 µs | 2.3x |
+| decrypt (32 B) | 60.3 µs | 125 µs | 2.1x |
 
 SM2's GmSSL harness signs/verifies a precomputed digest, while gm-zig's
 benchmark also computes the SM3 user hash, so the sign/verify ratio is slightly
-inflated. The source of the remaining gap is the absence of a GmSSL-style
-windowed/endomorphism/assembly scalar-multiplication backend.
+inflated. The remaining verify/encrypt/decrypt gap is the field arithmetic:
+GmSSL uses `mulx`/`adcx`/`adox` assembly, while `src/sm2/sm2_64.zig` is
+generated portable 64-bit code. SM2 key generation in gm-zig is dominated by
+the system CSPRNG (~18 µs of the 21 µs); the curve operation itself (the
+fixed-base comb) is 2.0 µs.
+
+## Comparison with Tongsuo 8.5.0 (OpenSSL 3.5.4) and Bouncy Castle 1.67
+
+`scripts/bench_tongsuo_all.c` and `scripts/bench_bouncycastle/BenchGM.java`
+measure the same operations as the GmSSL harness. Tongsuo is timed through the
+EVP API (one context per operation, as applications use it), Bouncy Castle
+through its lightweight API with a warmed-up JIT.
+
+| Operation | Tongsuo 8.5.0 | Bouncy Castle 1.67 | gm-zig 0.4.0 |
+|---|---:|---:|---:|
+| SM3 64 B | 0.82 µs | 2.40 µs | 0.44 µs |
+| SM3 1 KB | 4.36 µs | 5.87 µs | 3.50 µs |
+| SM3 64 KB | 225.7 µs | 328.0 µs | 199.8 µs |
+| SM4 ECB encrypt 1 KB | 9.52 µs | 12.6 µs | 7.30 µs |
+| SM4 ECB encrypt 64 KB | 554.7 µs | 762.6 µs | 438.6 µs |
+| SM4-GCM seal 1 KB | 10.4 µs | — | 13.2 µs |
+| SM4-GCM seal 64 KB | 647.7 µs | — | 813.1 µs |
+| SM2 key generation | 400 µs | 570 µs | 20.8 µs |
+| SM2 sign | 415 µs | 1.04 ms | 71.8 µs |
+| SM2 verify | 345 µs | 748 µs | 153 µs |
+| SM2 encrypt (32 B) | 812 µs | 1.72 ms | 164 µs |
+| SM2 decrypt (32 B) | 425 µs | 1.20 ms | 125 µs |
+
+Tongsuo's SM2 numbers include the EVP context setup per operation and its
+generic EC path; its GCM (AESNI-free GHASH over `u128`) is faster than the
+portable Shoup table here, and its SM4 block function is assembly.
+
+## Phase 4 optimizations (v0.4.0)
+
+Every number below is `zig build bench -Doptimize=ReleaseFast` on the machine
+above, `mean` over a full run. Run-to-run variance on this laptop is around
+±15%, so the speed-up column is the reliable part, not the absolute value.
+
+### SM9: Jacobian Miller loop, sparse lines, comb tables, CIOS Montgomery
+
+The pairing used to evaluate every line function in `Fp12` and keep the running
+point in affine coordinates, which costs one `Fp12`/`Fp2` inversion per loop
+bit — and a field inversion (`bn.inv`, binary extended Euclid) costs ~3 µs
+against ~56 ns for a field multiplication. The loop now
+
+- stays on the twist `E'(Fp2): y^2 = x^3 + 5u` in Jacobian coordinates,
+- multiplies by sparse line functions: a line evaluated at `P in G1` has only
+  three non-zero `Fp2` coefficients (`w^0`, `w^-1`, `w^-3`), so the product
+  costs 13 `Fp2` multiplications instead of 18,
+- reuses the doubling/addition intermediates for the line coefficients, and
+- relies on the twist normalisation being free: `N | p^4 - p^2 + 1`, so
+  `p^2 - 1` divides the final exponent and every `Fp2*` factor dies there.
+
+The old implementation is kept as `pairingReference` and the test asserts the
+two produce the identical pairing value, so the speed-up is checked against the
+previous definition rather than against itself.
+
+On the field side: `montMul` is an unrolled CIOS loop with a branchless final
+subtraction; `f4Mul` and `f4ByV` multiply by `u`/`v` with a coefficient swap
+and one doubling; the group laws use doublings/triplings instead of field
+multiplications by 2/3/4/8; and the fixed-base comb tables for `P1`/`P2` (dead
+code since Phase 3) are used with a constant-time table scan wherever the base
+is the generator. `f12Pow` uses constant-time 4-bit windows (334 `Fp12`
+products instead of 512).
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| pairing | 10.15 ms | 2.09 ms | **4.9x** |
+| key extraction | 539.6 µs | 49.9 µs | **10.8x** |
+| sign | 15.5 ms | 4.00 ms | **3.9x** |
+| verify | 26.2 ms | 5.71 ms | **4.6x** |
+| encrypt (32 B) | 15.0 ms | 3.82 ms | **3.9x** |
+| decrypt (32 B) | 9.33 ms | 2.15 ms | **4.3x** |
+
+### SM2: inversion-free window tables
+
+`affineCoordinates` now skips the inversion when `z == 1`; the constant-time
+window table and the public wNAF table are kept in Jacobian coordinates,
+because normalising them costs a 15 µs field inversion — more than the extra
+multiplications the un-normalised additions cost; the doubling computes
+`3(X-Z²)(X+Z²)` with additions; and `KeyPair` stores the public key in affine
+form once, so the `Z_A` user hash of every later sign/verify needs no
+inversion.
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| verify | 225 µs | 160 µs | **1.4x** |
+| encrypt (32 B) | 210 µs | 164 µs | **1.3x** |
+| decrypt (32 B) | 184 µs | 125 µs | **1.5x** |
+| sign | 71.6 µs | 71.8 µs | 1.0x |
+
+Simultaneous double-base multiplication for verification was measured and
+rejected: the fixed-base comb gives `s*G` without a single doubling, so an
+interleaved wNAF chain would save the 256 doublings of `t*P` but add ~43 mixed
+additions for `G` on top; it measured slower (see `mulDoubleBasePublic`).
+
+### SM4-GCM: 8-bit Shoup table
+
+The GHASH multiply went from a 4-bit table (four `mulX` shifts and a lookup per
+nibble) to an 8-bit table plus a compile-time reduction table for the eight
+bits a byte shift pushes out of the register (`red8`, i.e. multiplication by
+`0x87` without carries). One reduction lookup and one table lookup per byte.
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| SM4 GCM seal 64 KB | 1.282 ms | 0.814 ms | **1.58x** |
+| SM4 GCM seal 1 KB | 20.3 µs | 13.4 µs | **1.51x** |
+
+### ZUC: local-state keystream
+
+`generateKeystream` keeps the LFSR, `R1` and `R2` in locals for the whole batch
+and steps the LFSR as a ring buffer: the produced word overwrites the slot of
+the word that is dropped, so no word is ever shifted. Groups of 16 words return
+the ring to its starting alignment, which makes every tap index a compile-time
+constant. `crypt` XORs whole words.
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| ZUC keystream (per call) | 1.38 µs | 1.12 µs | **1.23x** |
+| ZUC crypt 1 KB | 4.05 µs | 3.42 µs | **1.18x** |
+| ZUC crypt 64 KB | 192.1 µs | 173.6 µs | **1.11x** |
+
+### SM3: multi-buffer hashing (`sm3.hashMany`)
+
+Twelve rounds of a hash are a serial chain, so SIMD has to go *across*
+messages: `hashMany` runs the compression function of `simd_lanes` messages at
+once with `@Vector(simd_lanes, u32)`. The lane count comes from the target's
+CPU features at compile time — 8 lanes when AVX2 is available (256-bit
+vectors), 4 otherwise (SSE2, NEON, WASM `v128`) — and the code is the same
+portable `@Vector` code either way.
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| 8 × SM3 1 KB, one at a time | 28.4 µs | — | — |
+| 8 × SM3 1 KB, `hashMany` | — | 6.4 µs | **4.4x** |
+
+### Not done, and why
+
+- **Target-specific SIMD** (CLMUL GHASH, AVX2/NEON SM4 block batches, AVX2
+  SM3): these need inline assembly or target intrinsics that Zig does not
+  expose portably, and the project targets portable Zig. The 8-bit table and
+  `@Vector` multi-buffer path are the portable answers; on x86-64 with AVX2
+  they land within 1.05x (SM4 ECB) and 0.78x (SM3) of GmSSL's assembly.
+- **Allocation removal / object pooling**: the block and hash APIs (`SM4`,
+  `SM3`, `ZUC`, `SM2` point arithmetic, `SM9` field arithmetic) do not
+  allocate at all — `grep allocator` finds none in their hot paths — so there
+  is nothing to pool. The allocating calls are the ones that return
+  variably-sized output (SM2/SM9 encryption, the X.509 builders, the KDF
+  wrappers).
+- **`noalias` / `align` hints**: a slice parameter cannot promise
+  non-aliasing without changing the API contract (ZUC's `crypt` and SM4's
+  `encryptBlocks` allow `input == output` today), and the hot field arithmetic
+  passes values, not pointers, so LLVM already has the information it needs.
 
 ## Phase 3 optimizations (v0.3.0)
 
@@ -162,7 +313,9 @@ These reduced SM9 pairing from ~1.15 s to ~10 ms and key extraction from
 - 5-bit wNAF for public-scalar verification.
 - Specialized Jacobian doubling for `a = -3`.
 
-## Reproducing the GmSSL comparisons
+## Reproducing the reference-implementation comparisons
+
+GmSSL 3.3.0-dev:
 
 ```bash
 cc -O3 -I ~/work/Crypto/GmSSL/include scripts/bench_sm9_gmssl.c \
@@ -174,6 +327,19 @@ cc -O3 -I ~/work/Crypto/GmSSL/include scripts/bench_gmssl_all.c \
   -L ~/work/Crypto/GmSSL/build/bin -lgmssl \
   -Wl,-rpath,$HOME/work/Crypto/GmSSL/build/bin -o /tmp/bench_gmssl_all
 /tmp/bench_gmssl_all
+```
+
+Tongsuo 8.5.0 and Bouncy Castle 1.67:
+
+```bash
+cc -O3 -I ~/work/Crypto/Tongsuo/include scripts/bench_tongsuo_all.c \
+  -L ~/work/Crypto/Tongsuo -lcrypto \
+  -Wl,-rpath,$HOME/work/Crypto/Tongsuo -o /tmp/bench_tongsuo_all
+/tmp/bench_tongsuo_all
+
+javac -cp ~/Desktop/bcprov-jdk15on-1.67.jar \
+  scripts/bench_bouncycastle/BenchGM.java
+java -cp scripts/bench_bouncycastle:~/Desktop/bcprov-jdk15on-1.67.jar BenchGM
 ```
 
 These numbers are machine- and commit-specific and include run-to-run
