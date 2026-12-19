@@ -1,7 +1,7 @@
 {
   "tool": "gm-zig bench",
   "source": "perf_check.py --update",
-  "note": "Baseline for the CI `benchmark` job. 54 of the 57 rows were captured by the CI run for c8552d7 (run 50426196564, ubuntu-latest); that run failed before its bench-json artifact was uploaded, so the means were transcribed from its perf_check.py table, which is also why p75 mirrors the mean in those rows (mean and p75 agree to within 2% in a full recording). The remaining three rows carry a per-row note saying where they come from. Refresh the whole file from a real artifact with: perf_check.py --current bench-current.json --update bench-baseline.json",
+  "note": "Baseline for the CI `benchmark` job. 53 of the 57 rows were captured by the CI run for c8552d7 (run 50426196564, ubuntu-latest); that run failed before its bench-json artifact was uploaded, so the means were transcribed from its perf_check.py table, which is also why p75 mirrors the mean in those rows (mean and p75 agree to within 2% in a full recording). The remaining four rows carry a per-row note saying where they come from. Refresh the whole file from a real artifact with: perf_check.py --current bench-current.json --update bench-baseline.json",
   "commit": "c8552d78b0c34288aba3d40f6ca10781b6c50d2f",
   "benchmarks": [
     {
@@ -124,8 +124,9 @@
     {
       "name": "SM3 many 1K",
       "unit": "ns",
-      "mean": 8617,
-      "p75": 8617
+      "mean": 15300,
+      "p75": 15178,
+      "note": "re-baselined from the b44e307 CI run (run 50446476000, AMD EPYC 7763, AVX2 so simd_lanes = 8): since 6abdf56 this row hashes a fixed 16 messages of 1 KB instead of one simd_lanes batch, so on this runner the row does 2x the work (8617 -> 15300 ns) at the same ~955 ns per message (baseline 8617/8 = 1077 ns; the rest of the suite moved 0.89-0.92x on the same pair of runs). Not a code regression"
     },
     {
       "name": "SM4 CBC D 1K",

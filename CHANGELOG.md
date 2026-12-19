@@ -182,6 +182,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CI, `SM3 many 1K` tripped the benchmark gate at 1.78x because the row's
+  unit of work changed, not because the code got slower.** `6abdf56` made the
+  row hash a fixed 16 messages of 1 KB instead of one `simd_lanes` batch, so
+  that a row means the same thing on AVX-512 and AVX2. The CI runner is an AMD
+  EPYC 7763 (Zen 3, AVX2: `simd_lanes` = 8 before and after), so the row now
+  does twice the work — 8617 → 15300 ns is 2x of the same ~955 ns per message
+  (baseline 8617/8 = 1077 ns, and the rest of the suite ran 0.89-0.92x on the
+  same pair of runs, which accounts for the remaining 11%). The row is
+  re-baselined in `bench-baseline.json` from the `b44e307` CI artifact with a
+  per-row note saying where the number comes from and why; the other 56 rows
+  keep the `c8552d7` numbers, so the accepted SM4 shifts are still measured
+  against the old target. This is the shift the policy asks for: re-baseline
+  in the commit that accepts it.
 - **SM4-GCM produced ciphertext and tags no other implementation agrees with.**
   Two independent bugs in `SM4_GCM`, neither visible to a round-trip test:
 
