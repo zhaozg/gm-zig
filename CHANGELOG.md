@@ -9,45 +9,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **SM2: hand-written Montgomery `mul` / `square` / `add` for both fields.**
-  The fiat-generated `sm2_64.zig` (base field `Fp`) and `sm2_scalar_64.zig`
-  (scalar field `Fn`) treat the modulus as four arbitrary limbs, and the
-  result was dominated by carry bookkeeping: 278 instructions for a Montgomery
-  multiplication, 20 stack spills, 24 `setb`/`movzbl` pairs materialising
-  carries into registers. `src/sm2/montgomery.zig` now supplies the three
-  operations that the point arithmetic spends its time in, specialised to the
-  modulus, and re-exports the rest from fiat unchanged.
-  *`add`*: fiat adds, then subtracts the modulus over five words and
-  conditionally moves (4 `addc` + 5 `subb` + 5 `cmov`, two dependent carry
-  chains). Since `s - m` is `s + (2^256 - m)` minus `2^256`, the comparison and
-  the correction become the same add: `s + (2^256 - m)` carries out exactly
-  when `s >= m`, and when `a + b` overflowed 2^256 the answer is the same sum
-  without the carry. One add of `cval = 2^256 - m` replaces the subtraction;
-  the select is a mask. 68 → 54 instructions, 17 → 11 cycles: `Fp` `add`
-  7.6 → 4.9 ns, `Fn` `add` 7.8 → 4.8 ns.
-  *`square`*: `a^2 = lo^2 + 2·lo·hi·2^128 + hi^2·2^256` for the two 128-bit
-  halves — 3 + 3 + 4 = 10 multiplies of product instead of 16 (LLVM had already
-  CSE'd 6 of the duplicates, both are 22 `mulx`); what the explicit form saves
-  is 60 instructions of carry bookkeeping (274 → 212): `Fp` `square` 35 → 31
-  ns, `Fn` 41 → 36 ns.
-  *`mul`*: CIOS with the six-word accumulator kept in registers, and — because
-  `p == -1 (mod 2^64)` — `-p^-1 == 1`, so `Fp`'s reduction multiplier is just
-  the accumulator's low word (12 reduction multiplies, not 16). `Fn`'s low limb
-  is not `-1`, so there it is a real multiply and `Fn` stays ~4 ns behind `Fp`.
-  278 → 225 instructions: `Fp` `mul` 36 → 32 ns.
-  Point arithmetic: `dbl` 300 → 252 ns, `addMixed` 324 → 286 ns, `tP` (5-bit
-  wNAF) 96.7 → 80.7 µs, `mulBase` 14.3 → 13.0 µs, field inversion `Fp`
-  9.8 → 8.3 µs / `Fn` 11.3 → 10.3 µs. End to end (four alternating A/B pairs of
-  `bench` runs): `SM2 verify sml` 0.77x, `SM2 sign small` 0.88x, `SM2 sign
-  cache` 0.84x, `SM2 key gen` 0.92x, `SM2 encrypt` 0.86x, `SM2 decrypt` 0.88x;
-  against GmSSL 3.3.0-dev verify is now 1.5x (was 1.8x) and sign 0.37x.
-  New test `src/test/sm2_field_test.zig` checks both fields against the fiat
-  code they replace — 14 boundary values squared against each other, 2000
-  random pairs per field, 500 pairs just below the modulus (where `a + b`
-  always carries out of four limbs) — including that every result is canonical.
-  `sub` keeps fiat's form: the `cval` shape came out worse there (68
-  instructions against 47), because the borrow has to be threaded through two
-  subtractions either way.
+- **SM2: hand-written field arithmetic (`mul` / `square` / `add` / `sub` /
+  `opp`) for both fields.** The fiat-generated `sm2_64.zig` (base field `Fp`)
+  and `sm2_scalar_64.zig` (scalar field `Fn`) treat the modulus as four
+  arbitrary limbs, and the result was dominated by carry bookkeeping: 278
+  instructions for a Montgomery multiplication, 20 stack spills, 24
+  `setb`/`movzbl` pairs materialising carries into registers.
+  `src/sm2/montgomery.zig` now supplies the five operations the point
+  arithmetic spends its time in, specialised to the modulus, and re-exports the
+  rest from fiat unchanged (`fp.zig` / `fn.zig` are the two namespaces).
+
+  The **additive operations are written on `u256`s**, which is where most of
+  the win was: a limb-wise sum has to materialise every carry into a register
+  and pick between the two candidates limb by limb, while a `u256` sum is one
+  `add`/`adc` chain with one flag and the choice is four `cmov`s. `add` also
+  folds its conditional subtraction into the sum: since `s - m` is
+  `s + (2^256 - m)` minus `2^256`, `s + cval` (with `cval = 2^256 - m`) carries
+  out exactly when `s >= m`, and when `a + b` overflowed 2^256 the answer is
+  that same sum without the carry — comparison and correction are one add.
+  `add` 54 → 36 instructions, `Fp` `add` 6.5 → 3.6 ns of latency and 4.3 →
+  1.8 ns of throughput; `sub` 47 → 41 instructions, 4.0 → 2.5 ns; `opp` 3.9 →
+  1.6 ns. A point doubling makes eighteen of these calls and eight
+  multiplications, so this is worth more than anything done to the
+  multiplication.
+
+  `mul` is the separate (SOS) form: the full 512-bit product first (four
+  schoolbook rows, `u128` sums that LLVM turns into `mulx` + `adc`), then the
+  reduction, which `square` shares. `square` builds its 512-bit product as
+  `sqr128(lo) + 2·lo·hi + sqr128(hi)·2^128` — 3 + 3 + 4 = 10 multiplies of
+  product instead of 16 (LLVM had already CSE'd 6 of the 16, both are 22
+  `mulx`), and the reduction's four rounds keep their carry in one register
+  instead of propagating it through every higher limb. When `-m^-1 == 1` (the
+  base field, `p == -1 mod 2^64`) the round's first multiply is free as well:
+  `m * p0 + t[i]` is exactly `t[i] * 2^64`, so the carry is `t[i]`. `mul`
+  278 → 204 instructions, `square` 274 → 182, `Fp` `mul` latency 30.7 → 20.9
+  ns, `Fn` `mul` 35.6 → 33.4 ns.
+
+  Point arithmetic: `dbl` 300 → 252 → 188.7 ns, `tP` (5-bit wNAF) 96.7 → 80.7
+  → 66.3 µs, `mulBase` 14.3 → 13.0 → 11.2 µs, `mulDoubleBasePublic` 152.6 →
+  131.3 µs, field inversion `Fp` 9.8 → 8.3 → 5.6 µs / `Fn` 11.3 → 10.3 →
+  9.5 µs. End to end (five alternating A/B pairs of `bench` runs, medians):
+  `SM2 verify sml` 102.3 → 88.5 µs, `SM2 dec small` 101.8 → 88.8,
+  `SM2 enc small` 121.6 → 106.0, `SM2 sign small` 31.7 → 29.1,
+  `SM2 sign cache` 22.5 → 20.0, `SM2 key gen` 21.2 → 19.8. Against GmSSL
+  3.3.0-dev over both passes: verify 1.8x → 1.4x, sign 0.43x → 0.35x,
+  encrypt 2.0x → 1.5x, decrypt 2.0x → 1.4x.
+
+  New test `src/test/sm2_field_test.zig` checks all five operations of both
+  fields against the fiat code they replace — 14 boundary values squared
+  against each other, 2000 random pairs per field, 500 pairs just below the
+  modulus (where `a + b` always carries out of four limbs) — including that
+  every result is canonical (`< modulus`).
+
+  Measured and rejected (numbers in `docs/performance.md`): Karatsuba for the
+  4×4 product (latency 0.75x, throughput no better), the whole multiplication
+  on `u512`/`u513` wide integers (throughput 1.57x), shifts and subtractions
+  instead of the multiplies by `p`'s all-ones limbs (no difference — a `mulx`
+  is one uop), `sub` in the masked-select shape of `add`, and 128-bit
+  reduction rounds.
 - **SM2: the fixed-base table of the generator uses signed 6-bit windows.**
   `mulBase` no longer walks 64 windows of 16 unsigned digits (64 mixed
   additions, 64 KB) but 43 windows of 33 entries (43 mixed additions, 90 KB):

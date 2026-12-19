@@ -1,13 +1,15 @@
 //! Differential tests for the hand-written Montgomery operations.
 //!
-//! `src/sm2/montgomery.zig` replaces the fiat-generated `mul`, `square` and
-//! `add` of both SM2 fields with versions written for the modulus: a CIOS
-//! multiplication, a symmetric 10-multiply squaring, and an addition that
-//! folds the conditional subtraction into one add of `2^256 - modulus`. They
-//! are checked here against the fiat code they replace (`sm2_64.zig` for the
-//! base field, `sm2_scalar_64.zig` for the scalar field), on the boundary
-//! values and on random operands — and every result has to be canonical
-//! (`< modulus`), which both implementations promise.
+//! `src/sm2/montgomery.zig` replaces the fiat-generated `mul`, `square`, `add`,
+//! `sub` and `opp` of both SM2 fields with versions written for the modulus: a
+//! multiplication whose 512-bit product is a symmetric 10-multiply squaring
+//! when squaring, and a reduction that cancels one limb per round; `add` folds
+//! the conditional subtraction into one add of `2^256 - modulus`, and `sub`
+//! adds the modulus back on a borrow. They are checked here against the fiat
+//! code they replace (`sm2_64.zig` for the base field,
+//! `sm2_scalar_64.zig` for the scalar field), on the boundary values and on
+//! random operands — and every result has to be canonical (`< modulus`),
+//! which both implementations promise.
 
 const std = @import("std");
 const testing = std.testing;
@@ -57,8 +59,9 @@ fn edgeValues(comptime m: u256) [14]u256 {
     };
 }
 
-/// Check `mul`, `square` and `add` of one field against its fiat module, for
-/// the operand pair `(a, b)`: same bits out, and the result canonical.
+/// Check `mul`, `square`, `add`, `sub` and `opp` of one field against its
+/// fiat module, for the operand pair `(a, b)`: same bits out, and the result
+/// canonical.
 fn checkAll(
     comptime impl: type,
     comptime fiat: type,
@@ -83,9 +86,19 @@ fn checkAll(
     fiat.add(&expected, a, b);
     try testing.expectEqualSlices(u64, &expected, &out);
     try testing.expect(value(out) < m);
+
+    impl.sub(&out, a, b);
+    fiat.sub(&expected, a, b);
+    try testing.expectEqualSlices(u64, &expected, &out);
+    try testing.expect(value(out) < m);
+
+    impl.opp(&out, a);
+    fiat.opp(&expected, a);
+    try testing.expectEqualSlices(u64, &expected, &out);
+    try testing.expect(value(out) < m);
 }
 
-test "Fp mul/square/add match fiat on the boundary values" {
+test "Fp mul/square/add/sub/opp match fiat on the boundary values" {
     for (edgeValues(p)) |x| {
         try testing.expect(x < p);
         for (edgeValues(p)) |y| {
@@ -94,7 +107,7 @@ test "Fp mul/square/add match fiat on the boundary values" {
     }
 }
 
-test "Fn mul/square/add match fiat on the boundary values" {
+test "Fn mul/square/add/sub/opp match fiat on the boundary values" {
     // The same implementation over a modulus whose low limb is not -1, so the
     // Montgomery multiplier is a real multiply there.
     for (edgeValues(n)) |x| {
@@ -105,7 +118,7 @@ test "Fn mul/square/add match fiat on the boundary values" {
     }
 }
 
-test "Fp mul/square/add match fiat on random operands" {
+test "Fp mul/square/add/sub/opp match fiat on random operands" {
     var prng = std.Random.DefaultPrng.init(0x5eed_f1e1d);
     const rand = prng.random();
 
@@ -120,7 +133,7 @@ test "Fp mul/square/add match fiat on random operands" {
     }
 }
 
-test "Fn mul/square/add match fiat on random operands" {
+test "Fn mul/square/add/sub/opp match fiat on random operands" {
     var prng = std.Random.DefaultPrng.init(0x5eed_f1e2d);
     const rand = prng.random();
 
