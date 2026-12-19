@@ -89,7 +89,7 @@ const inversion_chain = [_]common.ChainStep{
 };
 
 const Fe = Field(.{
-    .fiat = @import("sm2_scalar_64.zig"),
+    .fiat = @import("fn.zig").impl,
     .field_order = 0xfffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54123,
     .field_bits = 256,
     .saturated_bits = 256,

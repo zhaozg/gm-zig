@@ -26,6 +26,12 @@ pub const ChainStep = struct {
 
 /// Parameters to create a finite field type.
 pub const FieldParams = struct {
+    /// The field's operations, as a namespace with a fiat module's shape:
+    /// `mul`, `square`, `add`, `sub`, `opp`, `fromMontgomery`, `toMontgomery`,
+    /// `nonzero`, `selectznz`, `toBytes`, `fromBytes`, `setOne`, `msat`,
+    /// `divstep`, `divstepPrecomp`. A fiat-generated module qualifies as is;
+    /// `sm2/fp.zig` and `sm2/fn.zig` substitute hand-written `mul`, `square`
+    /// and `add` for the generated ones and re-export the rest.
     fiat: type,
     field_order: comptime_int,
     field_bits: comptime_int,

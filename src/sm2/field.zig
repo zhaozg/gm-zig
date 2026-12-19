@@ -52,7 +52,7 @@ const inversion_chain = [_]common.ChainStep{
 
 /// The SM2 base-field element type (`Fp`, p = 2^256 - 2^224 - 2^96 + 2^64 - 1) in Montgomery form.
 pub const Fe = Field(.{
-    .fiat = @import("sm2_64.zig"),
+    .fiat = @import("fp.zig").impl,
     .field_order = 0xfffffffeffffffffffffffffffffffffffffffff00000000ffffffffffffffff,
     .field_bits = 256,
     .saturated_bits = 256,

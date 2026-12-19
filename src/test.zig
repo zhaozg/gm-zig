@@ -4,6 +4,7 @@ test {
     _ = @import("test/sm4_test.zig");
     _ = @import("test/sm4_modes_test.zig");
     _ = @import("test/sm2_group_test.zig");
+    _ = @import("test/sm2_field_test.zig");
     _ = @import("test/sm2_keypair_test.zig");
     _ = @import("test/sm2_keys_test.zig");
     _ = @import("test/sm2_signature_test.zig");

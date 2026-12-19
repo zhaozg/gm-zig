@@ -51,17 +51,17 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 
 | Operation | Time |
 |---|---:|
-| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.439 µs / 3.35 µs / 214 µs / 3.38 ms |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.42 µs / 437 µs / 7.01 ms |
-| ZUC crypt 1 KB / 64 KB / 1 MB | 3.37 µs / 176 µs / 2.81 ms |
-| SM2 keygen / sign / verify | 26.2 µs / 37.5 µs / 122 µs |
-| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 26.8 µs |
-| SM2 digest (small message) | 1.06 µs |
-| SM2 encrypt / decrypt (small) | 144 µs / 120 µs |
-| SM9 pairing | 2.23 ms |
+| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.427 µs / 3.43 µs / 202 µs / 3.31 ms |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.14 µs / 443 µs / 7.00 ms |
+| ZUC crypt 1 KB / 64 KB / 1 MB | 3.32 µs / 180 µs / 2.77 ms |
+| SM2 keygen / sign / verify | 21.5 µs / 31.8 µs / 103 µs |
+| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 23.3 µs |
+| SM2 digest (small message) | 1.10 µs |
+| SM2 encrypt / decrypt (small) | 121 µs / 100 µs |
+| SM9 pairing | 2.16 ms |
 | SM9 key extract | 0.050 ms |
-| SM9 sign / verify | 3.72 ms / 6.16 ms |
-| SM9 encrypt / decrypt (32 B) | 3.58 ms / 2.21 ms |
+| SM9 sign / verify | 3.73 ms / 5.98 ms |
+| SM9 encrypt / decrypt (32 B) | 3.55 ms / 2.20 ms |
 
 SM2 key generation includes the one field inversion that puts the public key in
 affine form (`SM2.toAffine`), and the SM2 digest row is the `Z_A` user hash
@@ -102,18 +102,18 @@ same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 22.2 µs | 2.8x |
-| sign | 85.0 µs | 36.4 µs | **0.43x** |
-| sign through a `Signer` | 85.0 µs | 25.4 µs | **0.30x** |
-| verify | 66.9 µs | 120 µs | 1.8x |
-| encrypt (32 B) | 72.4 µs | 146 µs | 2.0x |
-| decrypt (32 B) | 60.3 µs | 120 µs | 2.0x |
+| key generation | 7.86 µs | 21.5 µs | 2.7x |
+| sign | 85.0 µs | 31.8 µs | **0.37x** |
+| sign through a `Signer` | 85.0 µs | 23.3 µs | **0.27x** |
+| verify | 66.9 µs | 103 µs | 1.5x |
+| encrypt (32 B) | 72.4 µs | 121 µs | 1.7x |
+| decrypt (32 B) | 60.3 µs | 100 µs | 1.7x |
 
-The four rows that involve a fixed-base multiplication moved with the
+All six rows moved with the last two changes: the
 [signed 6-bit generator window](#sm2-signed-6-bit-windows-for-the-generator)
-(the deltas of that section's A/B table applied to the numbers measured
-before it); encrypt/decrypt are unchanged because they multiply a variable
-point, not the generator.
+(scalar multiplications of `G`) and the
+[hand-written Montgomery arithmetic](#sm2-hand-written-montgomery-arithmetic-for-both-fields)
+(every field operation, so encrypt/decrypt too).
 
 Both sides sign and verify a precomputed 32-byte digest: the GmSSL harness
 calls `sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`, and gm-zig's
@@ -123,16 +123,18 @@ The SM3 step that turns a message into that digest — `Z_A`, then
 med`): 1.04 µs, because the public key is already affine (0.9 µs for `Z_A`
 plus 0.2 µs for `e`; see [SM2: a normalised public
 key](#sm2-a-normalised-public-key)). A caller signing the message directly
-therefore pays sign + digest (36 µs) and verify + digest (120 µs) — the hashing
+therefore pays sign + digest (32 µs) and verify + digest (103 µs) — the hashing
 is below the noise of the curve arithmetic. The remaining verify/encrypt/decrypt
 gap is the field arithmetic: GmSSL uses `mulx`/`adcx`/`adox` assembly, while
-`src/sm2/sm2_64.zig` is generated portable 64-bit code. SM2 key generation in
-gm-zig is the fixed-base comb (14.3 µs) plus the one field inversion that
-normalises the public key (9.8 µs) plus the CSPRNG (0.5 µs, `std.Io.random` is
-buffered — an earlier revision of this page blamed 18 µs on it, which does not
-reproduce: `SM2.scalar.random` measures 453 ns for the 48 bytes it draws). That
-inversion is what makes the digest row 1 µs instead of 10 µs — the same single
-inversion, moved from every signature to the once-per-key generation.
+gm-zig's `mul` is portable Zig (`src/sm2/montgomery.zig`) that LLVM lowers to
+`mulx` + `adc` without the dual carry chains the assembly gets. SM2 key
+generation in gm-zig is the fixed-base comb (13.0 µs) plus the one field
+inversion that normalises the public key (8.3 µs) plus the CSPRNG (0.5 µs,
+`std.Io.random` is buffered — an earlier revision of this page blamed 18 µs on
+it, which does not reproduce: `SM2.scalar.random` measures 453 ns for the 48
+bytes it draws). That inversion is what makes the digest row 1 µs instead of
+8 µs — the same single inversion, moved from every signature to the
+once-per-key generation.
 
 One caveat on the verify row: `SM2 verify sml` and `SM2 verify med` do
 identical work (the digest is precomputed), yet differ by up to ~10% between
@@ -152,7 +154,7 @@ which 73.8 µs is the `(1+d)^-1 mod n` inversion
 (`sm2_z256_modn_mont_inv`, a Fermat exponentiation to `n-2` in Montgomery
 form); `kG` is 7.1 µs and `sG + tP + get_xy` is 62.2 µs (`sm2_do_verify`
 64.7 µs). So GmSSL's sign is not slow at the curve, it is slow at one scalar
-inversion — the same step that costs gm-zig 11.8 µs (Fermat addition chain,
+inversion — the same step that costs gm-zig 10.3 µs (Fermat addition chain,
 see below). Tongsuo's `sm2_sign` does the same two steps per signature
 (`ossl_ec_group_do_inverse_ord` and `BN_priv_rand_range_ex`).
 
@@ -161,24 +163,29 @@ Cost breakdown of gm-zig's own two paths (ReleaseFast, best of 3 runs of 3000):
 | step | sign | verify |
 |---|---:|---:|
 | CSPRNG nonce `k` | 0.4 µs | — |
-| `kG` / `sG` (fixed-base comb, no doublings) | 14.3 µs | 14.3 µs |
-| `tP` (5-bit wNAF, variable base) | — | 93.7 µs |
-| `affineCoordinates` (field inversion) | 9.1 µs | ~9 µs |
-| `(1+d)^-1` mod n | 11.8 µs | — |
+| `kG` / `sG` (fixed-base comb, no doublings) | 13.0 µs | 13.0 µs |
+| `tP` (5-bit wNAF, variable base) | — | 80.7 µs |
+| `affineCoordinates` (field inversion) | — | 8.3 µs |
+| `(1+d)^-1` mod n | 10.3 µs | — |
 | scalar mul/add | 0.1 µs | — |
-| **measured `sign` / `verify`** | **36.4 µs** | **120 µs** |
+| **measured `sign` / `verify`** | **31.8 µs** | **103 µs** |
 
 The `kG`/`sG` row is the signed 6-bit window of
 [SM2: signed 6-bit windows for the generator](#sm2-signed-6-bit-windows-for-the-generator)
-(20.3 / 17.9 µs before it); the other rows are unchanged.
+(20.3 / 17.9 µs before it, 14.3 µs before the field work below); the field
+arithmetic behind `affineCoordinates`, `tP` and `(1+d)^-1` is
+[SM2: hand-written Montgomery arithmetic](#sm2-hand-written-montgomery-arithmetic-for-both-fields)
+(inversions 9.8 / 11.3 µs before it, `tP` 96.7 µs).
 
-Verify is 2.7–3x sign rather than the textbook 2x because only the generator
+Verify is 3x sign rather than the textbook 2x because only the generator
 gets a comb: `kG` and `sG` are one table walk each, while `t·P` needs the
-256-doubling wNAF chain. Sign's inversions are ~21 µs of its 41 µs — and the
+256-doubling wNAF chain. Sign's inversions were ~21 µs of its 41 µs — and the
 bigger of the two, `(1+d)^-1`, does not depend on the message at all, which is
 what `Signer` caches. What is left of the sign/verify gap against GmSSL is the
-field arithmetic: a field inversion costs 9.7 µs here against 5.6 µs in
-`sm2_z256.c` (`mulx`/`adcx`/`adox` assembly versus the portable fiat code).
+field arithmetic: a field inversion costs 8.3 µs here against 5.6 µs in
+`sm2_z256.c` (`mulx`/`adcx`/`adox` assembly versus the portable Zig of
+`src/sm2/montgomery.zig`, which gets `mulx` + `adc` but not the dual carry
+chains).
 
 ### SM2: Fermat addition chains, and a cached `(1 + d)^-1`
 
@@ -215,7 +222,7 @@ for keys that sign more than once:
 | digest (small message) | 16.6 µs | 10.3 µs → 1.04 µs | — |
 | encrypt / decrypt (32 B) | 160 / 123 µs | 146 / 120 µs | — |
 
-`Signer.init` costs one inversion (11.8 µs), so it pays for itself from the
+`Signer.init` costs one inversion (10.3 µs), so it pays for itself from the
 second signature on. `signature.sign` keeps its signature and behaviour, and
 now reduces the digest mod `n` (a hash exceeds `n` about once in 2^32; signing
 such a digest used to retry the nonce forever, verifying it returned `false`),
@@ -241,8 +248,9 @@ is returned unchanged, so nothing is inverted twice.
 | `verify`, `.sm3` mode | 131.3 µs | **120.7 µs** | 1.09x |
 | `getPublicKeyUncompressed` | 9.7 µs | **0.02 µs** | 480x |
 
-The inversion is unchanged in cost (~9.7 µs, above); what changed is that it is
-paid once per key instead of once per operation. Measured on the same key with
+The inversion is unchanged in cost (~9.7 µs at the time of that change, 8.3 µs
+after the field arithmetic below); what changed is that it is paid once per key
+instead of once per operation. Measured on the same key with
 the `.sm3` path, where the digest is part of the timed operation; the
 precomputed-digest benchmarks (`SM2 sign small`, `SM2 verify sml`) never
 touched the public key's `z` and are unchanged.
@@ -403,6 +411,107 @@ machine, best of 3 × 3000, signed windows of 5/6/7 bits give 15.8 / 14.3 /
 13.1 µs at 56 / 90 / 150 KB, and an unsigned 8-bit table (256 entries per
 window, 512 KB) gives 15.2 µs — slower than the 6-bit signed one at 5.7x the
 memory. 6 bits is the knee of that curve.
+
+### SM2: hand-written Montgomery arithmetic for both fields
+
+`sm2_64.zig` (the base field `Fp`) and `sm2_scalar_64.zig` (the scalar field
+`Fn`) are fiat-generated: correct and constant time, but generic. Treating the
+modulus as four arbitrary limbs costs carry bookkeeping that the field does not
+need — a Montgomery multiplication came out at 278 instructions, of which 28
+were `mulx`, 20 were stack spills and 24 were `setb`/`movzbl` pairs
+materialising each carry into a register (the `adc` chains of fiat's `u128`
+sums). At ~5 instructions per cycle the point arithmetic was bound by that
+instruction count, not by the multiplies.
+
+`src/sm2/montgomery.zig` now provides `mul`, `square` and `add` for both SM2
+moduli, and re-exports everything else from fiat unchanged:
+
+| | fiat | hand-written |
+|---|---:|---:|
+| `mul` instructions (`mulx`) | 278 (28) | **225** (28) |
+| `square` instructions (`mulx`) | 274 (22) | **212** (22) |
+| `add` instructions | 68 | **54** |
+| `Fp` `mul` / `square` | 36 / 35 ns | **32 / 31 ns** |
+| `Fp` `add` | 7.6 ns | **4.9 ns** |
+| `Fn` `mul` / `square` | 40 / 41 ns | **36 / 36 ns** |
+| `Fn` `add` | 7.8 ns | **4.8 ns** |
+| `Fp` / `Fn` inversion | 9.8 / 11.3 µs | **8.3 / 10.3 µs** |
+
+Three things changed.
+
+**`add`: the conditional subtraction is one add of `2^256 - p`.** fiat adds
+with carry, then subtracts `p` over five words and conditionally moves (`4
+addc + 5 subb + 5 cmov`, two dependent carry chains, 17 cycles of latency). But
+`s - p` *is* `s + (2^256 - p)` minus `2^256`, so for `cval = 2^256 - p`:
+
+* `s >= p` is exactly "`s + cval` carries out of four limbs", and the reduced
+  value is `s + cval mod 2^256`;
+* if `a + b` overflowed `2^256`, the answer is `s + cval` too, without a carry
+  out.
+
+So the comparison and the correction are the same instruction: one add for the
+sum, one add of `cval`, a masked select (no branch, `take` is a mask). 17 → 11
+cycles of latency. A point doubling has 18 of these, which is why `dbl` moves
+so much: 300 → 252 ns.
+
+**`square`: the symmetric decomposition.** `a^2` for a 4-limb `a` split as
+`lo + hi·2^128` is `lo² + 2·lo·hi·2^128 + hi²·2^256`, where each 128-bit square
+is 3 multiplies (`x0²`, `x0·x1`, `x1²`) and the cross product is 4. That is 10
+multiplies of product instead of 16. LLVM had already common-subexpression-
+eliminated 6 of the 16 in fiat's `square` (both come out at 22 `mulx`), so the
+gain here is the 60 instructions of carry bookkeeping and spills that the
+explicit form saves — 274 → 212 — not the multiplies.
+
+**`mul`: CIOS with a six-word accumulator.** Same algorithm as fiat's, written
+so the accumulator stays in registers: `u128` sums that LLVM turns into `mulx`
++ `adc`, with the reduction multiplier being simply the low word when
+`p == -1 (mod 2^64)` (12 reduction multiplies instead of 16). For `Fn` the
+multiplier is `-n^-1 mod 2^64`, a real multiply, which is why `Fn` stays ~4 ns
+behind `Fp`. `square` reuses the same `redc` over the 512-bit product.
+
+What that does to the point operations (medians, this machine):
+
+| | before | after | |
+|---|---:|---:|---:|
+| `dbl` (3M + 5S + 18 add/sub) | 300 ns | **252 ns** | 0.84x |
+| `addMixed` (8M + 3S) | 324 ns | **286 ns** | 0.88x |
+| `tP` (256 `dbl` + 43 `addMixed`) | 96.7 µs | **80.7 µs** | 0.83x |
+| `mulBase` (43 `addMixed`, affine table) | 14.3 µs | **13.0 µs** | 0.91x |
+
+and end-to-end, four alternating A/B pairs of `bench` runs of the two builds:
+
+| benchmark | before | after | |
+|---|---:|---:|---:|
+| `SM2 verify sml` | 140.3 µs | **108.0 µs** | 0.77x |
+| `SM2 sign small` | 39.7 µs | **35.0 µs** | 0.88x |
+| `SM2 sign cache` | 28.1 µs | **23.6 µs** | 0.84x |
+| `SM2 key gen` | 25.7 µs | **23.5 µs** | 0.92x |
+| `SM2 enc small` | 155.2 µs | **133.7 µs** | 0.86x |
+| `SM2 dec small` | 123.3 µs | **108.7 µs** | 0.88x |
+
+(the absolute numbers in this table are from a slower run of the machine than
+the `BenchLog.txt` entries; the ratios are what the A/B measures).
+
+`verify` gains most because it is the longest chain of dependent field
+operations, and `sign` gains least because a third of it is the `(1+d)^-1`
+inversion, which is 255 squarings — improved, but from 11.3 to 10.3 µs only,
+because a squaring there is latency-bound on the reduction rather than on
+instruction count.
+
+Both moduli are checked against the fiat code they replace
+(`src/test/sm2_field_test.zig`): 14 boundary values squared against each other
+(`0`, `1`, `2^255`, `m-1`, `m-2`, `m-3`, `m/2`, limbs that are all ones…), 2000
+random operand pairs per field, and 500 pairs just below the modulus, where
+`a + b` always carries out of four limbs — the case the `cval` fold exists for.
+Every result must also be canonical (`< modulus`), which both implementations
+promise.
+
+Still on the table, measured and not done: `sub` keeps fiat's form (47
+instructions; the `cval` shape of `add` came out *worse* there, 68, because the
+borrow has to be threaded through two subtractions anyway); the reduction is
+four dependent rounds for both `mul` and `square`, and processing 128 bits per
+round instead would halve the chain at the cost of 10 more multiplies per
+reduction — not tried, but the place to look next.
 
 ### SM4-GCM: 8-bit Shoup table
 

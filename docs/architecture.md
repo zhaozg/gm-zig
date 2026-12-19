@@ -22,6 +22,9 @@ src/
 ├── sm2.zig             # namespace: SM2, kp, signature, key_exchange, encryption, utils, keys, x509
 │   ├── group.zig       # curve group: Jacobian arithmetic, scalar mul, SEC1
 │   ├── field.zig       # base field Fp
+│   ├── fp.zig          # Fp: fiat sm2_64.zig + hand-written mul/square/add
+│   ├── fn.zig          # Fn: fiat sm2_scalar_64.zig + the same three
+│   ├── montgomery.zig  # the hand-written Montgomery mul/square/add (both moduli)
 │   ├── scalar.zig      # scalars mod n, nonce generation
 │   ├── keypair.zig     # KeyPair generate/import/zeroize
 │   ├── signature.zig   # GM/T 0003.2 signature
