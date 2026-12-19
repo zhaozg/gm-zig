@@ -96,9 +96,11 @@ numbers are in [docs/performance.md](docs/performance.md).
   shortcut, affine public key cached in `KeyPair`. Verify 225 → 165 µs.
 - **SM4-GCM**: 8-bit Shoup GHASH table with a compile-time reduction table —
   1.28 → 0.81 ms for 64 KB (~1.55x).
-- **ZUC**: ring-buffer LFSR with local state, word-wise `crypt` (~1.15x).
+- **ZUC**: ring-buffer LFSR with local state, vectorised XOR in `crypt`
+  (~1.15x for the state handling, 0.98x for the XOR itself).
 - **SM3**: `hashMany` multi-buffer hashing over `@Vector(simd_lanes, u32)`
-  (8 lanes with AVX2, 4 otherwise) — 4.4x for eight 1 KB messages.
+  (16 lanes with AVX-512F, 8 with AVX2, 4 otherwise) — 4.9x for eight 1 KB
+  messages on AVX2, 8.4x per message on AVX-512.
 - Benchmarked against GmSSL 3.3.0-dev, Tongsuo 8.5.0 and Bouncy Castle 1.67.
 - Evaluated and rejected, with measurements: SM2 simultaneous double-base
   verification, SM2 5-bit secret window, CLMUL GHASH, AVX2/NEON SM4 block

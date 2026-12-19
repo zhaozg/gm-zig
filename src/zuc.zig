@@ -289,6 +289,21 @@ pub const ZUC = struct {
         self.r2 = g.r2;
     }
 
+    /// Number of 32-bit words `crypt` XORs per vector operation: 8 (32 bytes)
+    /// when the target has 256-bit integer vectors (AVX2), 4 otherwise (SSE2,
+    /// NEON, WASM `v128`).
+    const xor_lanes: usize = switch (builtin.cpu.arch) {
+        .x86_64, .x86 => if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx2)) 8 else 4,
+        else => 4,
+    };
+
+    /// Byte-swap a vector of words on a little-endian target: the keystream
+    /// words are big-endian 4-byte groups, so the byte order has to be
+    /// reversed before they can be XORed into the input bytes.
+    inline fn byteSwap(comptime V: type, v: V) V {
+        return if (builtin.cpu.arch.endian() == .little) @byteSwap(v) else v;
+    }
+
     /// XOR the keystream over `input`, writing `output`.
     ///
     /// Errors: none. Panics in debug mode when `input.len != output.len`.
@@ -308,19 +323,32 @@ pub const ZUC = struct {
             self.generateKeystream(batch);
 
             const batch_bytes: usize = @min(remaining, batch_words * 4);
-            // XOR the keystream a word at a time; the keystream word is a
-            // big-endian 4-byte group.
             const full_words = batch_bytes / 4;
-            for (0..full_words) |j| {
+
+            // XOR the keystream in vector-sized groups: byte-swap the words
+            // once per vector (`vpshufb`) and XOR them with the input read as
+            // a vector of native-endian words. The slices may overlap, so the
+            // input is read and the output written through `align(1)`
+            // pointers; a `[32]u8` value copy would make LLVM scalarise this.
+            const V = @Vector(xor_lanes, u32);
+            var j: usize = 0;
+            while (j + xor_lanes <= full_words) : (j += xor_lanes) {
+                const inp: *align(1) const V = @ptrCast(input.ptr + offset + j * 4);
+                const ks: *align(1) const V = @ptrCast(batch.ptr + j);
+                const out: *align(1) V = @ptrCast(output.ptr + offset + j * 4);
+                out.* = inp.* ^ byteSwap(V, ks.*);
+            }
+            // Leftover words, one at a time.
+            while (j < full_words) : (j += 1) {
                 const inp = input[offset + j * 4 ..][0..4];
                 const out = output[offset + j * 4 ..][0..4];
                 const p = mem.readInt(u32, inp, .big) ^ batch[j];
                 mem.writeInt(u32, out, p, .big);
             }
-            for (full_words * 4..batch_bytes) |j| {
-                const byte_pos = 3 - (j % 4);
+            for (full_words * 4..batch_bytes) |t| {
+                const byte_pos = 3 - (t % 4);
                 const key_byte = @as(u8, @truncate(batch[full_words] >> @intCast(byte_pos * 8)));
-                output[offset + j] = input[offset + j] ^ key_byte;
+                output[offset + t] = input[offset + t] ^ key_byte;
             }
 
             remaining -= batch_bytes;

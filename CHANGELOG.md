@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SM3: `hashMany` runs 16 messages at a time on AVX-512.** `simd_lanes` is
+  now 16 when the target has 512-bit integer vectors (AVX-512F), 8 on AVX2 and
+  4 elsewhere; the compression function is unchanged portable `@Vector` code,
+  and LLVM lowers the rotates to `vprold` and the three-input XORs to
+  `vpternlog`. Per message: 0.66-0.69 µs with 8 lanes → **0.37-0.40 µs** with
+  16 (1.76x, medians of alternating runs of two builds that differ only in the
+  lane constant), i.e. 8.4x against hashing one message at a time. The
+  `SM3 many 1K` benchmark now hashes a fixed 16 messages of 1 KB instead of one
+  `simd_lanes` batch, so the row measures the same work on every target.
+- **ZUC: `crypt` XORs the keystream in vectors.** Eight 32-bit words at a time
+  on AVX2 (four elsewhere): the keystream words are byte-swapped with
+  `@byteSwap` on a vector (one `vpshufb`) and XORed with the input read as a
+  vector of native-endian words, through `align(1)` pointers because the input
+  and output slices may overlap (a `[32]u8` copy makes LLVM scalarise the swap
+  into byte-wise loads and `vpinsrd`). The XOR step itself: 1 KB 91.1 → 12.8 ns
+  (7.1x), 64 KB 6.5-7.1 → 1.6 µs (4.3x). `crypt` moves 2% (1 KB 2.687 →
+  2.623 µs, 64 KB 146.2 → 143.5 µs) because 85% of it is the serial keystream
+  generator and 12% `ZUC.init` — the XOR was 3% of the time, not the third the
+  estimate assumed. Measured and rejected: pre-shifted S-box tables
+  (`T0[x] = S0[x] << 24` …, 36.4 vs 36.8 µs per 4096 words — the generator is
+  latency-bound on the `R1` → `L1` → S-box → `R1` chain) and a 32-word group
+  (the 16-word unroll already constant-folds every ring-buffer tap).
 - **SM2: hand-written field arithmetic (`mul` / `square` / `add` / `sub` /
   `opp`) for both fields.** The fiat-generated `sm2_64.zig` (base field `Fp`)
   and `sm2_scalar_64.zig` (scalar field `Fn`) treat the modulus as four

@@ -297,14 +297,19 @@ pub fn hmac(key: []const u8, message: []const u8) [SM3.digest_length]u8 {
 // Multi-buffer hashing (SIMD across messages)
 // ---------------------------------------------------------------------------
 
-/// Number of messages hashed in parallel by [`hashMany`]: eight lanes when the
-/// target has 256-bit integer vectors (AVX2), four otherwise (SSE2, NEON,
-/// WASM `v128`). The choice is made at compile time from the target's CPU
-/// features; the code is the same portable `@Vector` code either way, so a
-/// target without vector support still computes the right answer (just
-/// without the speed-up).
+/// Number of messages hashed in parallel by [`hashMany`]: sixteen lanes when
+/// the target has 512-bit integer vectors (AVX-512F), eight when it has
+/// 256-bit ones (AVX2), four otherwise (SSE2, NEON, WASM `v128`). The choice
+/// is made at compile time from the target's CPU features; the code is the
+/// same portable `@Vector` code either way, so a target without vector
+/// support still computes the right answer (just without the speed-up).
 pub const simd_lanes: usize = switch (builtin.cpu.arch) {
-    .x86_64, .x86 => if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx2)) 8 else 4,
+    .x86_64, .x86 => if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx512f))
+        16
+    else if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx2))
+        8
+    else
+        4,
     else => 4,
 };
 

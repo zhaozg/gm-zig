@@ -115,18 +115,22 @@ pub fn benchSm3Cmac1K(allocator: std.mem.Allocator) void {
     std.mem.doNotOptimizeAway(tag);
 }
 
-/// Multi-buffer SM3: eight 1 KB messages hashed in one vectorised pass
+/// Multi-buffer SM3: sixteen 1 KB messages hashed through `hashMany`.
+///
+/// The message count is fixed (16), not `simd_lanes`, so that a build with a
+/// wider vector (16 lanes on AVX-512, 8 on AVX2, 4 elsewhere) does the same
+/// work and one `hashMany` call is one batch only on the widest target.
 pub fn benchSm3HashMany1K(allocator: std.mem.Allocator) void {
-    const lanes = sm3.simd_lanes;
-    const messages = allocator.alloc([]const u8, lanes) catch return;
+    const count = 16;
+    const messages = allocator.alloc([]const u8, count) catch return;
     defer allocator.free(messages);
-    const buf = allocator.alloc(u8, lanes * 1024) catch return;
+    const buf = allocator.alloc(u8, count * 1024) catch return;
     defer allocator.free(buf);
     var prng = std.Random.DefaultPrng.init(3);
     prng.random().bytes(buf);
     for (messages, 0..) |*m, i| m.* = buf[i * 1024 ..][0..1024];
-    var digests: [8][32]u8 = undefined;
-    sm3.hashMany(messages, digests[0..lanes]) catch return;
+    var digests: [count][32]u8 = undefined;
+    sm3.hashMany(messages, digests[0..count]) catch return;
     std.mem.doNotOptimizeAway(digests);
 }
 

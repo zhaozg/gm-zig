@@ -51,17 +51,18 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 
 | Operation | Time |
 |---|---:|
-| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.429 µs / 3.58 µs / 199 µs / 3.14 ms |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 6.90 µs / 427 µs / 7.07 ms |
-| ZUC crypt 1 KB / 64 KB / 1 MB | 3.28 µs / 176 µs / 2.90 ms |
-| SM2 keygen / sign / verify | 19.3 µs / 29.6 µs / 90.6 µs |
-| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 19.6 µs |
-| SM2 digest (small message) | 1.07 µs |
-| SM2 encrypt / decrypt (small) | 112 µs / 85.0 µs |
-| SM9 pairing | 2.08 ms |
-| SM9 key extract | 0.052 ms |
-| SM9 sign / verify | 3.70 ms / 5.67 ms |
-| SM9 encrypt / decrypt (32 B) | 3.53 ms / 2.14 ms |
+| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.419 µs / 3.42 µs / 207 µs / 3.17 ms |
+| SM3 `hashMany`, 16 × 1 KB | 8.03 µs (0.50 µs per message) |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.17 µs / 426 µs / 7.28 ms |
+| ZUC crypt 1 KB / 64 KB / 1 MB | 3.33 µs / 173 µs / 2.76 ms |
+| SM2 keygen / sign / verify | 20.4 µs / 29.2 µs / 90.9 µs |
+| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 20.0 µs |
+| SM2 digest (small message) | 1.08 µs |
+| SM2 encrypt / decrypt (small) | 106 µs / 86.4 µs |
+| SM9 pairing | 2.07 ms |
+| SM9 key extract | 0.049 ms |
+| SM9 sign / verify | 3.97 ms / 5.63 ms |
+| SM9 encrypt / decrypt (32 B) | 3.50 ms / 2.12 ms |
 
 SM2 key generation includes the one field inversion that puts the public key in
 affine form (`SM2.toAffine`), and the SM2 digest row is the `Z_A` user hash
@@ -584,19 +585,75 @@ constant. `crypt` XORs whole words.
 | ZUC crypt 1 KB | 4.05 µs | 3.42 µs | **1.18x** |
 | ZUC crypt 64 KB | 192.1 µs | 173.6 µs | **1.11x** |
 
+#### ZUC: vectorised XOR in `crypt`
+
+The XOR step is `@Vector(8, u32)` on AVX2 (4 words elsewhere): the keystream
+words are byte-swapped once per vector (`@byteSwap` on a vector is one
+`vpshufb`) and XORed with the input read as a vector of native-endian words.
+The input and output slices may overlap, so both are accessed through
+`align(1)` pointers — reading a `[32]u8` value instead makes LLVM scalarise
+the byte-swap into byte-wise loads and `vpinsrd` assembly (measured: ~40 extra
+instructions per 32 bytes).
+
+| Operation | before | after | |
+|---|---:|---:|---:|
+| XOR of 1 KB, the step on its own | 91.1 ns | **12.8 ns** | 7.1x |
+| XOR of 64 KB, the step on its own | 6.5–7.1 µs | **1.6 µs** | 4.3x |
+| `crypt` 1 KB | 2.687 µs | **2.623 µs** | 0.98x |
+| `crypt` 64 KB | 146.2 µs | **143.5 µs** | 0.98x |
+
+which is the whole story of this row: the XOR step got 4-7x faster and
+`crypt` moved 2%, because 85% of `crypt` is the keystream generator (a serial
+LFSR and a serial `F`, 10.1 ns per 32-bit word, measured on 4096 words) and
+12% is `ZUC.init`. The 10-15% that made this a P1 item assumed the XOR was a
+third of the time; it is 3%.
+
+Two follow-ups measured and rejected:
+
+* **Pre-shifted S-box tables** (`T0[x] = S0[x] << 24`, `T1[x] = S1[x] << 16`,
+  …): the four byte loads and three ORs that build a word become four loads
+  and three ORs of already-shifted values, saving ~7 instructions per S-box
+  application (~14 per keystream word). Measured: 36.4 µs vs 36.8 µs per 4096
+  words — no change. The generator is latency-bound on the serial chain
+  (`R1` → `L1` → S-box load → `R1`), and neither form shortens it.
+* **A 32-word group instead of 16**: the 16-word unroll is what makes every
+  ring-buffer tap index a compile-time constant, and the loop overhead around
+  the group is one add and one compare per 16 words. Nothing to win.
+
 ### SM3: multi-buffer hashing (`sm3.hashMany`)
 
 Twelve rounds of a hash are a serial chain, so SIMD has to go *across*
 messages: `hashMany` runs the compression function of `simd_lanes` messages at
 once with `@Vector(simd_lanes, u32)`. The lane count comes from the target's
-CPU features at compile time — 8 lanes when AVX2 is available (256-bit
-vectors), 4 otherwise (SSE2, NEON, WASM `v128`) — and the code is the same
-portable `@Vector` code either way.
+CPU features at compile time — 16 lanes when AVX-512F is available (512-bit
+vectors), 8 on AVX2 (256-bit), 4 otherwise (SSE2, NEON, WASM `v128`) — and the
+code is the same portable `@Vector` code either way.
 
 | Operation | before | after | speed-up |
 |---|---:|---:|---:|
 | 8 × SM3 1 KB, one at a time | 28.4 µs | — | — |
 | 8 × SM3 1 KB, `hashMany` | — | 6.4 µs | **4.4x** |
+
+The lane count is now 16 on AVX-512F (512-bit integer vectors), 8 on AVX2 and
+4 elsewhere, still the same portable `@Vector` code — nothing in `compressVec`
+knows which it is. LLVM turns the rotates into `vprold` and the three-input
+XORs into `vpternlog` on the 512-bit path.
+
+| | 8 lanes (AVX2) | 16 lanes (AVX-512F) | |
+|---|---:|---:|---:|
+| one batch (`hashMany`) | 5.27–5.50 µs | 5.94–6.33 µs | |
+| messages per batch | 8 | 16 | |
+| **per message** | 0.66–0.69 µs | **0.37–0.40 µs** | **1.76x** |
+| speed-up against one-at-a-time (3.4 µs) | 4.9x | **8.4x** | |
+
+(two builds that differ only in the lane constant, five alternating pairs;
+the ranges are the min-to-max over the five runs)
+
+The doubling is a 1.76x and not a 2x: the AVX-512 downclock and the wider
+register file's spills eat the rest. `SM3 many 1K` in `bench` now hashes a
+fixed 16 messages of 1 KB instead of one `simd_lanes` batch, so the row means
+the same thing on every target: 6.70 µs with 8 lanes → 8.03 µs with 16 lanes
+(0.84 → 0.50 µs per message).
 
 ### Not done, and why
 
