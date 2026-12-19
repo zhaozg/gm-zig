@@ -349,20 +349,37 @@ pub const SM2 = struct {
         return t;
     }
 
+    /// Bits per window of the fixed-base table.
+    const comb_bits = 6;
+    /// Windows needed to cover a 256-bit scalar (`43 * 6 = 258 >= 256`).
+    const comb_windows = (256 + comb_bits - 1) / comb_bits;
+    /// Largest magnitude a signed window digit takes: `2^(comb_bits - 1)`.
+    const comb_half = @as(usize, 1) << (comb_bits - 1);
+    /// Table entries per window: the multiples `0..comb_half` of the window
+    /// base. The odd sign is applied for free by flipping `y`, so a 6-bit
+    /// signed digit needs 33 entries where an unsigned one would need 64.
+    const comb_entries = comb_half + 1;
+    /// Windows normalised per batch inversion: bounds the build's stack use
+    /// (the 1419 entries are built 8 windows at a time, 6 inversions total).
+    const comb_group = 8;
+
     const CombTable = struct {
-        var points: [1024]AffineCoordinates = undefined;
+        var points: [comb_windows * comb_entries]AffineCoordinates = undefined;
         var ready: bool = false;
     };
 
-    fn batchToAffine(points: []const SM2, out: []AffineCoordinates) void {
-        var prefix: [1024]Fe = undefined;
+    /// Normalise `n` Jacobian points to affine with one field inversion
+    /// (Montgomery's trick). The identity entries (`z == 0`) are left as the
+    /// affine identity and do not enter the running product.
+    fn batchToAffine(comptime n: usize, points: *const [n]SM2, out: *[n]AffineCoordinates) void {
+        var prefix: [n]Fe = undefined;
         var prod = Fe.one;
         for (points, 0..) |p, i| {
             prefix[i] = prod;
             if (!p.z.isZero()) prod = prod.mul(p.z);
         }
         var inv_prod = prod.invert();
-        var i = points.len;
+        var i = n;
         while (i > 0) {
             i -= 1;
             const p = points[i];
@@ -377,49 +394,106 @@ pub const SM2 = struct {
         }
     }
 
-    fn selectAffine(points: *const [16]AffineCoordinates, digit: u4) AffineCoordinates {
+    /// Constant-time lookup of `points[digit]` (scan of the whole table, so
+    /// neither the address nor the timing depends on `digit`).
+    fn selectAffine(points: []const AffineCoordinates, digit: usize) AffineCoordinates {
         var x = Fe.zero;
         var y = Fe.zero;
-        for (0..16) |i| {
-            const m: u1 = @intFromBool(@as(usize, digit) == i);
-            x.cMov(points[i].x, m);
-            y.cMov(points[i].y, m);
+        for (points, 0..) |pt, i| {
+            const m: u1 = @intFromBool(digit == i);
+            x.cMov(pt.x, m);
+            y.cMov(pt.y, m);
         }
         return .{ .x = x, .y = y };
     }
 
-    fn buildCombTable() void {
-        var flat: [1024]SM2 = undefined;
-        var base = SM2.basePoint;
-        for (0..64) |w| {
-            const base_aff = base.affineCoordinates();
+    /// Build `group` windows of the table, starting at window `first`.
+    ///
+    /// The group is a comptime constant so the `flat`/`prefix` scratch arrays
+    /// stay small (8 windows = 264 points, ~34 KB together) and one inversion
+    /// normalises all of them.
+    fn buildCombGroup(comptime first: usize, comptime group: usize, bases_aff: *const [comb_windows]AffineCoordinates) void {
+        const n = group * comb_entries;
+        var flat: [n]SM2 = undefined;
+        for (0..group) |gi| {
+            const base_aff = bases_aff[first + gi];
+            flat[gi * comb_entries] = SM2.identityElement;
             var acc = SM2.identityElement;
-            flat[w * 16] = SM2.identityElement;
             var d: usize = 1;
-            while (d < 16) : (d += 1) {
-                acc = if (d == 1) base else acc.addMixed(base_aff);
-                flat[w * 16 + d] = acc;
+            while (d < comb_entries) : (d += 1) {
+                acc = if (d == 1) SM2{ .x = base_aff.x, .y = base_aff.y } else acc.addMixed(base_aff);
+                flat[gi * comb_entries + d] = acc;
             }
-            var k: usize = 0;
-            while (k < 4) : (k += 1) base = base.dbl();
         }
-        batchToAffine(&flat, &CombTable.points);
+        batchToAffine(n, &flat, CombTable.points[first * comb_entries ..][0..n]);
+    }
+
+    /// Fill the fixed-base table: window `w` holds the affine multiples
+    /// `0..32` of `2^(6w)·G`.
+    ///
+    /// Two stages, each batched so that it costs one inversion per batch
+    /// instead of one per point: the 43 window bases are computed with
+    /// doublings and normalised together (1 inversion), then the entries of
+    /// each group of 8 windows (6 inversions). 7 inversions in total, against
+    /// the 43 a per-window normalisation would pay.
+    fn buildCombTable() void {
+        var bases: [comb_windows]SM2 = undefined;
+        var acc = SM2.basePoint;
+        for (0..comb_windows) |w| {
+            bases[w] = acc;
+            var k: usize = 0;
+            while (k < comb_bits) : (k += 1) acc = acc.dbl();
+        }
+        var bases_aff: [comb_windows]AffineCoordinates = undefined;
+        batchToAffine(comb_windows, &bases, &bases_aff);
+
+        comptime var first: usize = 0;
+        inline while (first < comb_windows) {
+            const group = @min(comb_group, comb_windows - first);
+            buildCombGroup(first, group, &bases_aff);
+            first += group;
+        }
     }
 
     fn ensureCombTable() void {
-        if (CombTable.ready) return;
         if (CombTable.ready) return;
         buildCombTable();
         CombTable.ready = true;
     }
 
+    /// Multiply the generator by a scalar, in constant time, from the
+    /// precomputed window table.
+    ///
+    /// The scalar is recoded into 43 signed digits `d_w` in
+    /// `[-32, 31]` with a carry into the next window, so
+    /// `s = sum d_w * 2^(6w)`. The digit's sign costs nothing — it flips the
+    /// `y` coordinate through a conditional move — which is what lets a
+    /// 6-bit window need only 33 table entries (90 KB) instead of 64 windows
+    /// of 16 entries (64 KB). Fewer windows means fewer mixed additions: 43
+    /// against 64, measured 19.9 -> 14.3 us on the same machine (see
+    /// docs/performance.md).
+    ///
+    /// The lookup is a scan of the whole window (constant time in the digit);
+    /// the additions it feeds are the generic `addMixed`, as before.
     fn mulBase(s: [32]u8) SM2 {
         ensureCombTable();
+        const k = mem.readInt(u256, &s, .little);
         var r = SM2.identityElement;
-        for (0..64) |w| {
-            const byte = s[w / 2];
-            const nobble: u4 = if (w % 2 == 0) @truncate(byte) else @truncate(byte >> 4);
-            r = r.addMixed(selectAffine(CombTable.points[w * 16 ..][0..16], nobble));
+        var carry: usize = 0;
+        for (0..comb_windows) |w| {
+            const chunk: usize = @as(u8, @truncate(k >> @intCast(comb_bits * w))) & (2 * comb_half - 1);
+            const v: usize = chunk + carry;
+            // v in [0, 2 * comb_half]: `negative` says the signed digit is
+            // negative, and |digit| = 2 * comb_half - v when it is. Written
+            // with wrapping arithmetic so that it stays branchless (the value
+            // is a function of the secret scalar).
+            const negative: u1 = @intFromBool(v > comb_half - 1);
+            const mag = v +% @as(usize, negative) *% ((2 * comb_half) -% (2 *% v));
+            var q = selectAffine(CombTable.points[w * comb_entries ..][0..comb_entries], mag);
+            const y_negated = q.y.neg();
+            q.y.cMov(y_negated, negative);
+            carry = negative;
+            r = r.addMixed(q);
         }
         return r;
     }

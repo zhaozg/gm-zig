@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SM2: the fixed-base table of the generator uses signed 6-bit windows.**
+  `mulBase` no longer walks 64 windows of 16 unsigned digits (64 mixed
+  additions, 64 KB) but 43 windows of 33 entries (43 mixed additions, 90 KB):
+  the window digits are signed, `[-32, 31]` with a carry into the next window,
+  and the sign is free — it flips `y` through the conditional move the lookup
+  already does. So a 6-bit window needs 33 entries instead of 64, and 256 bits
+  need 43 windows instead of 64. `mulBase` 20.1 → 14.3 µs (best of 3 × 3000,
+  ReleaseFast), which every operation that multiplies the generator pays once:
+  `SM2 key gen` 32.9 → 26.0 µs, `SM2 sign small` 45.6 → 38.8 µs, `SM2 verify
+  sml` 139 → 136 µs (medians of five alternating A/B pairs of bench runs; the
+  verify row is ±20 µs of noise). The recoding is branchless and the table
+  build drops from 43 field inversions to 6 (90 KB of table, ~40 KB of stack
+  instead of 128 KB). Wider windows were measured and rejected: unsigned 8-bit
+  is 15.2 µs at 512 KB, and the per-window scan grows with the digit count.
+  An affine table for the *variable-base* wNAF of `tP` was also measured and
+  rejected (96.7 → 106.5 µs: the batch inversion of 8 points costs 11.6 µs and
+  only 5.8 µs of mixed additions come back).
 - **SM2: the public key of a `KeyPair` is stored in affine form.**
   `SM2.toAffine` returns a point with `z = 1`, paying one field inversion, and
   `KeyPair.generate` / `KeyPair.fromPrivateKey` / `publicKeyFromPrivateKey`

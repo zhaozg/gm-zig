@@ -51,17 +51,17 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 
 | Operation | Time |
 |---|---:|
-| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.445 µs / 3.63 µs / 215 µs / 3.37 ms |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.28 µs / 457 µs / 7.04 ms |
-| ZUC crypt 1 KB / 64 KB / 1 MB | 3.41 µs / 178 µs / 2.72 ms |
-| SM2 keygen / sign / verify | 29.1 µs / 43.1 µs / 123 µs |
-| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 32.1 µs |
-| SM2 digest (small message) | 1.04 µs |
-| SM2 encrypt / decrypt (small) | 146 µs / 120 µs |
-| SM9 pairing | 2.12 ms |
+| SM3 64 B / 1 KB / 64 KB / 1 MB | 0.439 µs / 3.35 µs / 214 µs / 3.38 ms |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.42 µs / 437 µs / 7.01 ms |
+| ZUC crypt 1 KB / 64 KB / 1 MB | 3.37 µs / 176 µs / 2.81 ms |
+| SM2 keygen / sign / verify | 26.2 µs / 37.5 µs / 122 µs |
+| SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 26.8 µs |
+| SM2 digest (small message) | 1.06 µs |
+| SM2 encrypt / decrypt (small) | 144 µs / 120 µs |
+| SM9 pairing | 2.23 ms |
 | SM9 key extract | 0.050 ms |
-| SM9 sign / verify | 3.77 ms / 5.91 ms |
-| SM9 encrypt / decrypt (32 B) | 4.06 ms / 2.44 ms |
+| SM9 sign / verify | 3.72 ms / 6.16 ms |
+| SM9 encrypt / decrypt (32 B) | 3.58 ms / 2.21 ms |
 
 SM2 key generation includes the one field inversion that puts the public key in
 affine form (`SM2.toAffine`), and the SM2 digest row is the `Z_A` user hash
@@ -102,12 +102,18 @@ same machine. The gm-zig column is the v0.4.0 ReleaseFast run.
 
 | Operation | GmSSL | gm-zig | gm-zig / GmSSL |
 |---|---:|---:|---:|
-| key generation | 7.86 µs | 29.1 µs | 3.7x |
-| sign | 85.0 µs | 43.1 µs | **0.51x** |
-| sign through a `Signer` | 85.0 µs | 32.1 µs | **0.38x** |
-| verify | 66.9 µs | 123 µs | 1.8x |
+| key generation | 7.86 µs | 22.2 µs | 2.8x |
+| sign | 85.0 µs | 36.4 µs | **0.43x** |
+| sign through a `Signer` | 85.0 µs | 25.4 µs | **0.30x** |
+| verify | 66.9 µs | 120 µs | 1.8x |
 | encrypt (32 B) | 72.4 µs | 146 µs | 2.0x |
 | decrypt (32 B) | 60.3 µs | 120 µs | 2.0x |
+
+The four rows that involve a fixed-base multiplication moved with the
+[signed 6-bit generator window](#sm2-signed-6-bit-windows-for-the-generator)
+(the deltas of that section's A/B table applied to the numbers measured
+before it); encrypt/decrypt are unchanged because they multiply a variable
+point, not the generator.
 
 Both sides sign and verify a precomputed 32-byte digest: the GmSSL harness
 calls `sm2_do_sign(&key, dgst, &sig)` with a fixed `dgst`, and gm-zig's
@@ -117,15 +123,16 @@ The SM3 step that turns a message into that digest — `Z_A`, then
 med`): 1.04 µs, because the public key is already affine (0.9 µs for `Z_A`
 plus 0.2 µs for `e`; see [SM2: a normalised public
 key](#sm2-a-normalised-public-key)). A caller signing the message directly
-therefore pays sign + digest (43 µs) and verify + digest (123 µs) — the hashing
+therefore pays sign + digest (36 µs) and verify + digest (120 µs) — the hashing
 is below the noise of the curve arithmetic. The remaining verify/encrypt/decrypt
 gap is the field arithmetic: GmSSL uses `mulx`/`adcx`/`adox` assembly, while
 `src/sm2/sm2_64.zig` is generated portable 64-bit code. SM2 key generation in
-gm-zig is dominated by the system CSPRNG (~18 µs) and the one field inversion
-that normalises the public key (~10 µs); the curve operation itself (the
-fixed-base comb) is 2.0 µs. That inversion is what makes the digest row 1 µs
-instead of 10 µs — the same single inversion, moved from every signature to
-the once-per-key generation.
+gm-zig is the fixed-base comb (14.3 µs) plus the one field inversion that
+normalises the public key (9.8 µs) plus the CSPRNG (0.5 µs, `std.Io.random` is
+buffered — an earlier revision of this page blamed 18 µs on it, which does not
+reproduce: `SM2.scalar.random` measures 453 ns for the 48 bytes it draws). That
+inversion is what makes the digest row 1 µs instead of 10 µs — the same single
+inversion, moved from every signature to the once-per-key generation.
 
 One caveat on the verify row: `SM2 verify sml` and `SM2 verify med` do
 identical work (the digest is precomputed), yet differ by up to ~10% between
@@ -154,12 +161,16 @@ Cost breakdown of gm-zig's own two paths (ReleaseFast, best of 3 runs of 3000):
 | step | sign | verify |
 |---|---:|---:|
 | CSPRNG nonce `k` | 0.4 µs | — |
-| `kG` / `sG` (fixed-base comb, no doublings) | 20.3 µs | 17.9 µs |
+| `kG` / `sG` (fixed-base comb, no doublings) | 14.3 µs | 14.3 µs |
 | `tP` (5-bit wNAF, variable base) | — | 93.7 µs |
 | `affineCoordinates` (field inversion) | 9.1 µs | ~9 µs |
 | `(1+d)^-1` mod n | 11.8 µs | — |
 | scalar mul/add | 0.1 µs | — |
-| **measured `sign` / `verify`** | **41.0 µs** | **125 µs** |
+| **measured `sign` / `verify`** | **36.4 µs** | **120 µs** |
+
+The `kG`/`sG` row is the signed 6-bit window of
+[SM2: signed 6-bit windows for the generator](#sm2-signed-6-bit-windows-for-the-generator)
+(20.3 / 17.9 µs before it); the other rows are unchanged.
 
 Verify is 2.7–3x sign rather than the textbook 2x because only the generator
 gets a comb: `kG` and `sG` are one table walk each, while `t·P` needs the
@@ -341,6 +352,58 @@ rejected: the fixed-base comb gives `s*G` without a single doubling, so an
 interleaved wNAF chain would save the 256 doublings of `t*P` but add ~43 mixed
 additions for `G` on top; it measured slower (see `mulDoubleBasePublic`).
 
+### SM2: signed 6-bit windows for the generator
+
+`mulBase` walks a precomputed table of the generator: window `w` holds the
+affine multiples `d · 2^(b·w) · G` for the digit `d`, so a multiplication is
+one mixed addition per window and *no* doublings. That table was 64 windows of
+16 entries (4-bit digits, 64 KB). The digits are now **signed** — `d` in
+`[-32, 31]`, with a carry into the next window — which costs nothing: a
+negative digit is the same table entry with `y` flipped, through the same
+conditional move the lookup already uses. A 6-bit window therefore needs 33
+entries instead of 64, and 256 bits take 43 windows instead of 64.
+
+| | 4-bit unsigned (before) | 6-bit signed (after) |
+|---|---:|---:|
+| windows (= mixed additions per multiplication) | 64 | **43** |
+| table entries (64 bytes each) | 1024 | 1419 |
+| table size | 64 KB | 90 KB |
+| digits to scan per window | 16 | 33 |
+| `mulBase`, best of 3 × 3000 (this machine) | 20.1 µs | **14.3 µs** |
+| one-time table build | 1.7 ms | 0.9 ms |
+
+The recoding must not branch — it is a function of the secret scalar — so the
+magnitude is `v + negative · (64 - 2v)` in wrapping arithmetic and the sign is
+a `cMov` on `y`. `mulBase` is cross-checked against the variable-base wNAF of
+the same point for random scalars, on top of the standard vectors (`k = 1, 2,
+n-1`, `n·G` → `IdentityElement`, `(n+1)·G = G`).
+
+End-to-end, five alternating A/B pairs of `bench` runs of the two builds on
+this machine (medians; the machine drifts ±10% between runs, which is why the
+component row above is the primary number):
+
+| benchmark | before | after | |
+|---|---:|---:|---:|
+| `SM2 key gen` | 32.9 µs | 26.0 µs | −6.9 µs |
+| `SM2 sign small` | 45.6 µs | 38.8 µs | −6.7 µs |
+| `SM2 verify sml` | 139.1 µs | 135.9 µs | −3.3 µs |
+
+The verify row is the noisy one: it wraps the 14.3 µs `sG` in 96.7 µs of `tP`
+chain and the row's standard deviation is ±20 µs, so its true saving is the
+same ~6 µs read out of the noise.
+
+The build is batched: the 43 window bases are normalised with one inversion,
+then the entries of 8 windows at a time — six inversions instead of the 43 (one
+per window) the old build paid, and a ~40 KB stack peak instead of 128 KB.
+
+A wider window is not automatically better: the lookup scans the whole window
+(constant time in the digit), so the scan cost grows with the digit count
+while the additions shrink with the window count. Measured on the same
+machine, best of 3 × 3000, signed windows of 5/6/7 bits give 15.8 / 14.3 /
+13.1 µs at 56 / 90 / 150 KB, and an unsigned 8-bit table (256 entries per
+window, 512 KB) gives 15.2 µs — slower than the 6-bit signed one at 5.7x the
+memory. 6 bits is the knee of that curve.
+
 ### SM4-GCM: 8-bit Shoup table
 
 The GHASH multiply went from a 4-bit table (four `mulX` shifts and a lookup per
@@ -388,6 +451,14 @@ portable `@Vector` code either way.
   expose portably, and the project targets portable Zig. The 8-bit table and
   `@Vector` multi-buffer path are the portable answers; on x86-64 with AVX2
   they land within 1.05x (SM4 ECB) and 0.78x (SM3) of GmSSL's assembly.
+- **A batch-inverted affine wNAF table for `tP`** (the variable-base
+  multiplication of verification and decryption): measured and rejected. The
+  5-bit wNAF table has 8 points; normalising it with Montgomery's trick costs
+  one inversion (9.8 µs) plus 48 field multiplications (1.8 µs), while the 43
+  additions it would turn into mixed additions save 43 × 136 ns = 5.8 µs.
+  Net +6 µs: `mulWnaf` 96.7 → 106.5 µs measured, so that table stays Jacobian.
+  The saving only wins when the table outlives the multiplication — which is
+  the case for the generator's, and why the generator table *is* affine.
 - **Allocation removal / object pooling**: the block and hash APIs (`SM4`,
   `SM3`, `ZUC`, `SM2` point arithmetic, `SM9` field arithmetic) do not
   allocate at all — `grep allocator` finds none in their hot paths — so there

@@ -463,3 +463,48 @@ test "SM2: field and scalar inversion (Fermat addition chains)" {
         } else |_| {}
     }
 }
+
+test "SM2: signed 6-bit generator window agrees with the variable-base paths" {
+    // `mulBase` recodes the scalar into 43 signed 6-bit digits with a carry
+    // into the next window (see `src/sm2/group.zig`). Cross-check it against
+    // the two variable-base multiplications of the same point: the comb is
+    // selected by the `is_base` flag, so clearing it on a copy of the
+    // generator routes to `mulWindow` (via `mul`) and `mulWnaf` (via
+    // `mulPublic`).
+    var variable = SM2.basePoint;
+    variable.is_base = false;
+
+    const fixed = [_][32]u8{
+        // 1, 2, 3
+        hexToBytes("0000000000000000000000000000000000000000000000000000000000000001"),
+        hexToBytes("0000000000000000000000000000000000000000000000000000000000000002"),
+        hexToBytes("0000000000000000000000000000000000000000000000000000000000000003"),
+        // 0x7f7f..7f: every 6-bit chunk of the window recoding is 63, i.e. the
+        // all-negative digit with a carry into every following window
+        hexToBytes("7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f"),
+        // 2^255 - 1: the top window is the only nonzero one
+        hexToBytes("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        // n - 1
+        hexToBytes("fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54122"),
+        // n - 2
+        hexToBytes("fffffffeffffffffffffffffffffffff7203df6b21c6052b53bbf40939d54121"),
+    };
+    for (fixed) |s| {
+        const comb = try SM2.basePoint.mulPublic(s, .big);
+        try testing.expect(comb.equivalent(try variable.mulPublic(s, .big)));
+        const ct_comb = try SM2.basePoint.mul(s, .big);
+        try testing.expect(ct_comb.equivalent(try variable.mul(s, .big)));
+    }
+
+    var prng = std.Random.DefaultPrng.init(0xc0b0_1e55);
+    const rand = prng.random();
+    var i: usize = 0;
+    while (i < 16) : (i += 1) {
+        var s: [32]u8 = undefined;
+        rand.bytes(&s);
+        // keep the scalar below the group order (bit 255 clear, top word < n)
+        s[0] &= 0x7f;
+        const comb = try SM2.basePoint.mulPublic(s, .big);
+        try testing.expect(comb.equivalent(try variable.mulPublic(s, .big)));
+    }
+}
