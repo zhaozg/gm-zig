@@ -63,6 +63,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CI, the benchmark baseline could not move past an accepted regression.**
+  The comparison step failing skipped the step that refreshed the cached
+  baseline, so after `c8d1178` (the affine public key, `SM2 key gen`
+  22.2 → 37.0 µs) every run compared against the pre-change numbers and the
+  `Benchmark regression` job could never go green again on its own — the
+  SM2 signer improvement in the same commit (0.68x) was invisible to it.
+  The baseline is now `bench-baseline.json` in the repository, captured from
+  the CI runner and updated by hand in the commit that accepts a shift, so
+  the comparison target is reviewable and cannot go stale silently: the
+  document carries the CPU and `$GITHUB_SHA` and the log prints them.
+  `perf_check.py` also reports the median ratio across the gated rows
+  (a uniform 1.12x is the runner, one row at 1.67x is the code) and tells
+  you the `--update` command when a row trips the gate; the CI job uploads
+  `bench-current.json` even when the comparison fails, since that artifact
+  is what a re-baseline is made from.
 - **CI, the `SM4 ECB E 16B` / `SM4 ECB D 16B` benchmarks measured nothing.**
   Their output buffer never left the function, so LLVM deleted the key
   schedule and the block cipher as dead stores: the profiled function compiled

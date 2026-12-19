@@ -515,12 +515,25 @@ python3 scripts/perf_check.py --current bench-current.json \
   warns (and fails with `--cpu-strict`) when the baseline and the current run
   were captured on different CPUs: CI's `ubuntu-latest` is a pool of models
   and a change of runner moves every row by 20–30% in the same direction,
-  which is not a regression.
-- The CI `benchmark` job keeps the baseline in the GitHub Actions cache, keyed
-  by runner OS, and refreshes it after every push to `main`, so comparisons are
-  always between runs on the same machine class.
+  which is not a regression. For the same reason the table ends with the
+  **median ratio over the gated rows**: a uniform 1.12x is the machine, a
+  single row at 1.67x is the code.
+- The baseline is `bench-baseline.json` in the repository, not an Actions
+  cache entry. It used to be a cache refreshed after every push to `main` —
+  but the refresh step only ran when the comparison *passed*, so an
+  intentional change that moved a row (`c8d1178`, the affine public key:
+  `SM2 key gen` 22.2 → 37.0 µs) turned the job red and froze the baseline at
+  the commit before it; every later run compared against that pre-change file
+  and the job could not go green again on its own. A committed baseline is
+  diffable, and accepting a shift is an edit to it in the same commit as the
+  change that caused it.
 - `--update bench-baseline.json` writes the current run as the new baseline
-  (useful after an intentional optimisation).
+  (that is how an intentional optimisation is accepted). The written document
+  records the CPU and `$GITHUB_SHA`, and the comparison prints them, so a
+  stale baseline is recognisable in the log. The CI job uploads
+  `bench-current.json` even when the comparison fails, which is the file to
+  update from: download the `bench-json` artifact of the failing run, then
+  `perf_check.py --current bench-current.json --update bench-baseline.json`.
 - Seed a local baseline with `perf_check.py --bench ./zig-out/bin/bench --update
   /tmp/baseline.json` if you want to bisect a regression by hand.
 

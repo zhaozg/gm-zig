@@ -186,36 +186,25 @@ jobs:
         with:
           version: '0.17.1'
 
-      - name: Restore performance baseline
-        uses: actions/cache/restore@v4
-        with:
-          path: bench-baseline.json
-          key: bench-baseline-${{ runner.os }}-${{ github.sha }}
-          restore-keys: |
-            bench-baseline-${{ runner.os }}-
-
       - name: Build benchmarks
         run: zig build -Doptimize=ReleaseFast
 
       - name: Run benchmarks (JSON)
         run: ./zig-out/bin/bench --json > bench-current.json
 
+      # The baseline is bench-baseline.json in the repository, not an Actions
+      # cache entry: it was a cache until an intentional change (c8d1178, the
+      # affine public key, 22.2 -> 37.0 us on one row) failed this step, which
+      # skipped the cache refresh, so every later run compared against a
+      # pre-change file and the job could never go green again on its own.
+      # A committed baseline is diffable and moves in the same commit as the
+      # change it accepts ("perf_check.py --current ... --update ...").
       - name: Compare against baseline
         run: python3 scripts/perf_check.py --current bench-current.json --baseline bench-baseline.json --threshold 1.5
 
-      - name: Store performance baseline
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: cp bench-current.json bench-baseline.json
-        # saved below under a fresh key so restore-keys picks the newest one
-
-      - name: Save performance baseline
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: bench-baseline.json
-          key: bench-baseline-${{ runner.os }}-${{ github.sha }}
-
+      # Always, so a failing run still hands over the JSON to re-baseline from.
       - name: Upload benchmark results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: bench-json

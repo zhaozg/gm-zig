@@ -1,0 +1,353 @@
+{
+  "tool": "gm-zig bench",
+  "source": "perf_check.py --update",
+  "note": "Baseline for the CI `benchmark` job. 54 of the 57 rows were captured by the CI run for c8552d7 (run 50426196564, ubuntu-latest); that run failed before its bench-json artifact was uploaded, so the means were transcribed from its perf_check.py table, which is also why p75 mirrors the mean in those rows (mean and p75 agree to within 2% in a full recording). The remaining three rows carry a per-row note saying where they come from. Refresh the whole file from a real artifact with: perf_check.py --current bench-current.json --update bench-baseline.json",
+  "commit": "c8552d78b0c34288aba3d40f6ca10781b6c50d2f",
+  "benchmarks": [
+    {
+      "name": "SM2 dec med",
+      "unit": "ns",
+      "mean": 145780,
+      "p75": 145780
+    },
+    {
+      "name": "SM2 dec small",
+      "unit": "ns",
+      "mean": 142830,
+      "p75": 142830
+    },
+    {
+      "name": "SM2 digest med",
+      "unit": "ns",
+      "mean": 1432,
+      "p75": 1391,
+      "note": "added later from a local recording (macOS i7-1068NG7), no CI run has measured it yet"
+    },
+    {
+      "name": "SM2 digest sml",
+      "unit": "ns",
+      "mean": 1058,
+      "p75": 1096,
+      "note": "added later from a local recording (macOS i7-1068NG7), no CI run has measured it yet"
+    },
+    {
+      "name": "SM2 enc med",
+      "unit": "ns",
+      "mean": 182567,
+      "p75": 182567
+    },
+    {
+      "name": "SM2 enc small",
+      "unit": "ns",
+      "mean": 180852,
+      "p75": 180852
+    },
+    {
+      "name": "SM2 key gen",
+      "unit": "ns",
+      "mean": 37005,
+      "p75": 37005
+    },
+    {
+      "name": "SM2 sign cache",
+      "unit": "ns",
+      "mean": 30370,
+      "p75": 30844,
+      "note": "added later from a local recording (macOS i7-1068NG7), no CI run has measured it yet"
+    },
+    {
+      "name": "SM2 sign med",
+      "unit": "ns",
+      "mean": 51411,
+      "p75": 51411
+    },
+    {
+      "name": "SM2 sign small",
+      "unit": "ns",
+      "mean": 51388,
+      "p75": 51388
+    },
+    {
+      "name": "SM2 verify med",
+      "unit": "ns",
+      "mean": 159379,
+      "p75": 159379
+    },
+    {
+      "name": "SM2 verify sml",
+      "unit": "ns",
+      "mean": 159351,
+      "p75": 159351
+    },
+    {
+      "name": "SM3 CMAC 1K",
+      "unit": "ns",
+      "mean": 4305,
+      "p75": 4305
+    },
+    {
+      "name": "SM3 PBKDF2 4k",
+      "unit": "ns",
+      "mean": 4133798,
+      "p75": 4133798
+    },
+    {
+      "name": "SM3 hash 10M",
+      "unit": "ns",
+      "mean": 43169173,
+      "p75": 43169173
+    },
+    {
+      "name": "SM3 hash 1K",
+      "unit": "ns",
+      "mean": 4089,
+      "p75": 4089
+    },
+    {
+      "name": "SM3 hash 1M",
+      "unit": "ns",
+      "mean": 4302389,
+      "p75": 4302389
+    },
+    {
+      "name": "SM3 hash 64B",
+      "unit": "ns",
+      "mean": 514,
+      "p75": 514
+    },
+    {
+      "name": "SM3 hash 64K",
+      "unit": "ns",
+      "mean": 244226,
+      "p75": 244226
+    },
+    {
+      "name": "SM3 many 1K",
+      "unit": "ns",
+      "mean": 8617,
+      "p75": 8617
+    },
+    {
+      "name": "SM4 CBC D 1K",
+      "unit": "ns",
+      "mean": 9077,
+      "p75": 9077
+    },
+    {
+      "name": "SM4 CBC E 1K",
+      "unit": "ns",
+      "mean": 9895,
+      "p75": 9895
+    },
+    {
+      "name": "SM4 CCM 1K",
+      "unit": "ns",
+      "mean": 19671,
+      "p75": 19671
+    },
+    {
+      "name": "SM4 CMAC 1K",
+      "unit": "ns",
+      "mean": 9819,
+      "p75": 9819
+    },
+    {
+      "name": "SM4 CTR D 1K",
+      "unit": "ns",
+      "mean": 9511,
+      "p75": 9511
+    },
+    {
+      "name": "SM4 CTR D 64K",
+      "unit": "ns",
+      "mean": 674027,
+      "p75": 674027
+    },
+    {
+      "name": "SM4 CTR E 1K",
+      "unit": "ns",
+      "mean": 9510,
+      "p75": 9510
+    },
+    {
+      "name": "SM4 CTR E 64K",
+      "unit": "ns",
+      "mean": 673338,
+      "p75": 673338
+    },
+    {
+      "name": "SM4 ECB D 16B",
+      "unit": "ns",
+      "mean": 322,
+      "p75": 322
+    },
+    {
+      "name": "SM4 ECB D 1K",
+      "unit": "ns",
+      "mean": 7631,
+      "p75": 7631
+    },
+    {
+      "name": "SM4 ECB D 1M",
+      "unit": "ns",
+      "mean": 8613706,
+      "p75": 8613706
+    },
+    {
+      "name": "SM4 ECB D 64K",
+      "unit": "ns",
+      "mean": 554736,
+      "p75": 554736
+    },
+    {
+      "name": "SM4 ECB E 16B",
+      "unit": "ns",
+      "mean": 309,
+      "p75": 309
+    },
+    {
+      "name": "SM4 ECB E 1K",
+      "unit": "ns",
+      "mean": 7622,
+      "p75": 7622
+    },
+    {
+      "name": "SM4 ECB E 1M",
+      "unit": "ns",
+      "mean": 8614005,
+      "p75": 8614005
+    },
+    {
+      "name": "SM4 ECB E 64K",
+      "unit": "ns",
+      "mean": 554537,
+      "p75": 554537
+    },
+    {
+      "name": "SM4 GCM 1K",
+      "unit": "ns",
+      "mean": 13702,
+      "p75": 13702
+    },
+    {
+      "name": "SM4 GCM 64K",
+      "unit": "ns",
+      "mean": 898927,
+      "p75": 898927
+    },
+    {
+      "name": "SM4 KW 32B",
+      "unit": "ns",
+      "mean": 3624,
+      "p75": 3624
+    },
+    {
+      "name": "SM4 XTS D 1K",
+      "unit": "ns",
+      "mean": 9384,
+      "p75": 9384
+    },
+    {
+      "name": "SM4 XTS D 64K",
+      "unit": "ns",
+      "mean": 640763,
+      "p75": 640763
+    },
+    {
+      "name": "SM4 XTS E 1K",
+      "unit": "ns",
+      "mean": 9312,
+      "p75": 9312
+    },
+    {
+      "name": "SM4 XTS E 64K",
+      "unit": "ns",
+      "mean": 642372,
+      "p75": 642372
+    },
+    {
+      "name": "SM9 decrypt",
+      "unit": "ns",
+      "mean": 2546307,
+      "p75": 2546307
+    },
+    {
+      "name": "SM9 encrypt",
+      "unit": "ns",
+      "mean": 4242956,
+      "p75": 4242956
+    },
+    {
+      "name": "SM9 key extract",
+      "unit": "ns",
+      "mean": 60004,
+      "p75": 60004
+    },
+    {
+      "name": "SM9 pairing",
+      "unit": "ns",
+      "mean": 2540410,
+      "p75": 2540410
+    },
+    {
+      "name": "SM9 sign",
+      "unit": "ns",
+      "mean": 4439342,
+      "p75": 4439342
+    },
+    {
+      "name": "SM9 verify",
+      "unit": "ns",
+      "mean": 6814104,
+      "p75": 6814104
+    },
+    {
+      "name": "ZUC AEAD 1K",
+      "unit": "ns",
+      "mean": 7045,
+      "p75": 7045
+    },
+    {
+      "name": "ZUC AEAD 64K",
+      "unit": "ns",
+      "mean": 456490,
+      "p75": 456490
+    },
+    {
+      "name": "ZUC MAC 16B",
+      "unit": "ns",
+      "mean": 557,
+      "p75": 557
+    },
+    {
+      "name": "ZUC MAC 4K",
+      "unit": "ns",
+      "mean": 13825,
+      "p75": 13825
+    },
+    {
+      "name": "ZUC crypt 1K",
+      "unit": "ns",
+      "mean": 3040,
+      "p75": 3040
+    },
+    {
+      "name": "ZUC crypt 1M",
+      "unit": "ns",
+      "mean": 3527524,
+      "p75": 3527524
+    },
+    {
+      "name": "ZUC crypt 64K",
+      "unit": "ns",
+      "mean": 238684,
+      "p75": 238684
+    },
+    {
+      "name": "ZUC key stream",
+      "unit": "ns",
+      "mean": 1104,
+      "p75": 1104
+    }
+  ]
+}
