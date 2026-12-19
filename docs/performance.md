@@ -503,6 +503,19 @@ python3 scripts/perf_check.py --current bench-current.json \
 - `scripts/perf_check.py` compares the `mean` and `p75` of each benchmark against
   the baseline and exits non-zero when the worse of the two ratios exceeds
   `--threshold` (default 1.5x). Faster results are reported but do not fail.
+- Rows whose mean is below `--min-ns` (default 100) are printed but never
+  gated. zBench wraps every single iteration in two `Timestamp.now` calls,
+  which cost 17–30 ns on the machines CI uses, so a row measured at that scale
+  is timing the harness: `SM4 ECB E 16B` and `SM4 ECB D 16B` sat at 17 ns (the
+  whole key schedule plus a block, dead-store-eliminated by LLVM — a real
+  single block is ~110 ns, as the 1K row shows) and "regressed" to 24 ns when
+  the runner changed CPU. Those two benchmarks now hand their output to
+  `std.mem.doNotOptimizeAway` and measure ~310 ns.
+- The `bench --json` document records the CPU it ran on. `perf_check.py`
+  warns (and fails with `--cpu-strict`) when the baseline and the current run
+  were captured on different CPUs: CI's `ubuntu-latest` is a pool of models
+  and a change of runner moves every row by 20–30% in the same direction,
+  which is not a regression.
 - The CI `benchmark` job keeps the baseline in the GitHub Actions cache, keyed
   by runner OS, and refreshes it after every push to `main`, so comparisons are
   always between runs on the same machine class.

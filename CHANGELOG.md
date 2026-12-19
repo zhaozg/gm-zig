@@ -63,6 +63,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **CI, the `SM4 ECB E 16B` / `SM4 ECB D 16B` benchmarks measured nothing.**
+  Their output buffer never left the function, so LLVM deleted the key
+  schedule and the block cipher as dead stores: the profiled function compiled
+  to `push %rbp; mov %rsp,%rbp; pop %rbp; ret` (verified in the ReleaseFast
+  binary; the two rows even folded into one symbol). The 17 ns the CI baseline
+  recorded for them was therefore just the two `Timestamp.now` calls zBench
+  wraps around every iteration, against ~110 ns for a real SM4 block — the 1K
+  row, 7029 ns for 64 blocks, says as much. The benchmark job then failed with
+  `SM4 ECB E 16B: 1.67x (17 ns -> 24 ns)` when the runner moved to a slightly
+  slower `clock_gettime` path, while the entire rest of the suite came in
+  20-30% faster on the new machine. Both benchmarks now pass their output to
+  `std.mem.doNotOptimizeAway` and measure ~310 ns (key schedule + one block).
+- **`scripts/perf_check.py`: rows below a timer floor are no longer gated.**
+  `--min-ns` (default 100) prints a row with `(n/a: below the timer floor)`
+  instead of comparing it: at that scale the mean is zBench's own clock reads
+  and the ratio between two runs is a property of the runner's vDSO, not of
+  the code. `bench --json` now also records the CPU it ran on, so
+  `perf_check.py` warns when the baseline and the current run came from
+  different machines (CI's `ubuntu-latest` is a pool of models; `--cpu-strict`
+  turns that warning into a failure).
 - **SM2 signature with a digest `>= n`.** A digest is uniform over 2^256 and
   is not always a canonical scalar (`>= n`, about one in 2^32). `sign` treated
   that as a bad nonce and retried forever, and `verify` returned `false` for a

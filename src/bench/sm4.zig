@@ -2,23 +2,34 @@ const std = @import("std");
 const root = @import("../root.zig");
 const sm4 = root.sm4;
 
-/// SM4 ECB encryption benchmark (single block)
+/// SM4 ECB encryption benchmark (single block, key schedule included).
+///
+/// The output buffer never leaves the function, so without `doNotOptimizeAway`
+/// LLVM deletes the key schedule and the block cipher as dead stores and the
+/// benchmark measures an empty function: 17 ns on CI, which is exactly the
+/// two `Timestamp.now` calls zBench wraps around each iteration (a real single
+/// block costs ~110 ns — 7.0 us for the 64 blocks of the 1K row). The result
+/// is handed to the optimizer barrier so the work stays.
 pub fn benchSm4EcbEncrypt16B(allocator: std.mem.Allocator) void {
     const key = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10 };
     const plaintext = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00 };
     var ciphertext: [16]u8 = undefined;
     var ctx = sm4.SM4_ECB.init(&key);
     ctx.encrypt(&plaintext, &ciphertext);
+    std.mem.doNotOptimizeAway(&ciphertext);
     _ = allocator;
 }
 
-/// SM4 ECB decryption benchmark (single block)
+/// SM4 ECB decryption benchmark (single block, key schedule included).
+///
+/// See `benchSm4EcbEncrypt16B`: the barrier is what keeps the work alive.
 pub fn benchSm4EcbDecrypt16B(allocator: std.mem.Allocator) void {
     const key = [_]u8{ 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10 };
     const ciphertext = [_]u8{ 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00 };
     var plaintext: [16]u8 = undefined;
     var ctx = sm4.SM4_ECB.init(&key);
     ctx.decrypt(&ciphertext, &plaintext);
+    std.mem.doNotOptimizeAway(&plaintext);
     _ = allocator;
 }
 

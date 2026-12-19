@@ -145,22 +145,29 @@ pub fn main(init: std.process.Init) !void {
 ///   "tool": "gm-zig bench",
 ///   "version": "0.1.0",
 ///   "optimize": "ReleaseFast",
+///   "cpu": "AMD EPYC 7763 64-Core Processor",
 ///   "benchmarks": [
 ///     {"name":"SM3 hash 64B  ","unit":"ns","runs":100000,"mean":469,"stddev":938,"min":428,"max":168628,"p75":447,"p99":635,"p995":707}
 ///   ]
 /// }
 /// ```
 ///
-/// `scripts/perf_check.py` reads this to detect performance regressions.
+/// `scripts/perf_check.py` reads this to detect performance regressions. The
+/// `cpu` field is there because CI's `ubuntu-latest` is a pool of different
+/// machines: a run on another CPU moves every row by 20-30% in both
+/// directions, so the comparison has to say so rather than call it a
+/// regression.
 fn runJson(bench: zbench.Benchmark, io: std.Io, writer: *std.Io.Writer) !void {
+    const cpu: []const u8 = if (zbench.getSystemInfo()) |info| info.cpu else |_| "unknown";
     try writer.print(
         \\{{
         \\  "tool": "gm-zig bench",
         \\  "version": "{s}",
         \\  "optimize": "{s}",
+        \\  "cpu": "{f}",
         \\  "benchmarks": [
         \\
-    , .{ gmlib.version_string, @tagName(@import("builtin").mode) });
+    , .{ gmlib.version_string, @tagName(@import("builtin").mode), std.ascii.hexEscape(cpu, .lower) });
 
     var iter = try bench.iterator();
     var first = true;
