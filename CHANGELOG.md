@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **SM4: four blocks in one interleaved pass, vectorised counter mode,
+  4-byte GHASH.** A round is a chain of table-load latency, so the block
+  cipher was latency-bound, not throughput-bound (98 ns per block).
+  `SM4.cryptBlocks` runs `block_lanes` (4) blocks through the shared round
+  keys with the chains interleaved, and ECB, CTR, XTS and GCM's counter mode
+  all use it. CTR also XORs the keystream in one vector operation instead of a
+  byte loop, and GHASH multiplies 4 bytes per step through four 256-entry
+  tables with the reduction folded in by shifts (the 4 KB `red8` table is
+  gone). 1 KB / 64 KB: ECB 7.10 → 3.84 µs / 466 → 227 µs, CTR 8.24 → 4.28 /
+  531 → 257, GCM seal 12.78 → 6.86 / 747 → 310, XTS 8.11 → 4.78 / 506 → 283
+  (measurement noise on this machine is ±8%: rows this work does not touch
+  moved that much between the two runs). `SM4_GCM.init` builds four tables
+  instead of one (0.39 → 1.45 µs) and the context is 16 KB (was 4 KB); the
+  extra build is repaid after ~1 KB of plaintext (18 ns per block saved). CBC, CMAC and CCM are serial and do not
+  move.
+- **`@branchHint` and `@prefetch` were measured and did nothing.** Cold hints
+  are kept on the four authentication-failure branches (GCM, CCM, KW,
+  ZUC-AEAD) as documentation of intent; on the ECB/CTR tails and a prefetch
+  of the streaming input in `ctrXor` the effect was inside the noise (ratios
+  0.988–1.015 over seven runs a side), so those were reverted. The hot loops
+  have no data-dependent branch to hint at, and every random-access table is
+  small enough to stay in L1.
 - **SM3: `hashMany` runs 16 messages at a time on AVX-512.** `simd_lanes` is
   now 16 when the target has 512-bit integer vectors (AVX-512F), 8 on AVX2 and
   4 elsewhere; the compression function is unchanged portable `@Vector` code,
@@ -160,6 +182,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **SM4-GCM produced ciphertext and tags no other implementation agrees with.**
+  Two independent bugs in `SM4_GCM`, neither visible to a round-trip test:
+
+  1. The data blocks were encrypted under the counters `J_0, J_0+1, ...`
+     instead of `inc32(J_0), inc32^2(J_0), ...` (SP 800-38D). `J_0` is also
+     what masks the tag, so the keystream that masked the tag was reused for
+     the first block of every message — a keystream reuse, not just an
+     interop bug.
+  2. The GHASH Shoup table was built with the byte's bit order reversed
+     (`table[0x80] = H` where GHASH reads `table[0x01] = H`), so every
+     product with a non-zero accumulator was wrong.
+
+  Both are fixed and covered by `SM4-GCM: SP 800-38D known answers`, whose
+  expected values come from an independent implementation of SP 800-38D over
+  OpenSSL's SM4-ECB (that reference's GHASH is in turn checked against the
+  NIST AES-GCM vectors), for empty / 20 / 32 / 64-byte messages with and
+  without AAD. **Data sealed with 0.4.x's `SM4_GCM` is not decryptable by this
+  version** — it was not decryptable by anything else either.
+
 - **CI, the benchmark baseline could not move past an accepted regression.**
   The comparison step failing skipped the step that refreshed the cached
   baseline, so after `c8d1178` (the affine public key, `SM2 key gen`
@@ -175,6 +216,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   you the `--update` command when a row trips the gate; the CI job uploads
   `bench-current.json` even when the comparison fails, since that artifact
   is what a re-baseline is made from.
+- **The `SM4 ECB E/D 1 MB` benchmarks measured the single-block API.** They
+  walked the blocks by hand (`SM4.encryptBlock`, 65536 times) instead of
+  calling `SM4_ECB.encrypt`, and spent ~4 ms of their 7 ms in the 1 MB
+  allocation and the PRNG fill, so a change to the ECB path could not show up
+  there at all — the two rows sat at "0.90x" (a regression) while the 64 KB
+  rows measured 2x. They now go through `SM4_ECB` like the other rows.
 - **CI, the `SM4 ECB E 16B` / `SM4 ECB D 16B` benchmarks measured nothing.**
   Their output buffer never left the function, so LLVM deleted the key
   schedule and the block cipher as dead stores: the profiled function compiled

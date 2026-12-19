@@ -89,7 +89,12 @@ pub fn benchSm4EcbDecrypt64K(allocator: std.mem.Allocator) void {
     ctx.decrypt(ciphertext, plaintext);
 }
 
-/// SM4 ECB encryption benchmark (1 MB)
+/// SM4 ECB encryption benchmark (1 MB).
+///
+/// Goes through `SM4_ECB.encrypt` like the 16 B / 1 KB / 64 KB rows: this
+/// walked the blocks by hand, calling `SM4.encryptBlock` 65536 times, so it
+/// measured the single-block path — and, with the 1 MB allocation and the
+/// PRNG fill inside the timed function, mostly the setup (~4 ms of the 7 ms).
 pub fn benchSm4EcbEncrypt1M(allocator: std.mem.Allocator) void {
     const key = [_]u8{ 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 };
     const size = 1024 * 1024;
@@ -99,15 +104,17 @@ pub fn benchSm4EcbEncrypt1M(allocator: std.mem.Allocator) void {
     defer allocator.free(out);
     var prng = std.Random.DefaultPrng.init(0);
     prng.random().bytes(buf);
-    const ctx = sm4.SM4.init(&key);
-    const blocks = size / 16;
-    for (0..blocks) |i| {
-        const start = i * 16;
-        ctx.encryptBlock(buf[start..][0..16], out[start..][0..16]);
-    }
+    const ctx = sm4.SM4_ECB.init(&key);
+    ctx.encrypt(buf, out);
+    std.mem.doNotOptimizeAway(out.ptr);
 }
 
-/// SM4 ECB decryption benchmark (1 MB)
+/// SM4 ECB decryption benchmark (1 MB).
+///
+/// Goes through `SM4_ECB.decrypt` like the 16 B / 1 KB / 64 KB rows: this
+/// walked the blocks by hand, calling `SM4.decryptBlock` 65536 times, so it
+/// measured the single-block path — and, with the 1 MB allocation and the
+/// PRNG fill inside the timed function, mostly the setup (~4 ms of the 7 ms).
 pub fn benchSm4EcbDecrypt1M(allocator: std.mem.Allocator) void {
     const key = [_]u8{ 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10 };
     const size = 1024 * 1024;
@@ -117,12 +124,9 @@ pub fn benchSm4EcbDecrypt1M(allocator: std.mem.Allocator) void {
     defer allocator.free(out);
     var prng = std.Random.DefaultPrng.init(0);
     prng.random().bytes(buf);
-    const ctx = sm4.SM4.init(&key);
-    const blocks = size / 16;
-    for (0..blocks) |i| {
-        const start = i * 16;
-        ctx.decryptBlock(buf[start..][0..16], out[start..][0..16]);
-    }
+    const ctx = sm4.SM4_ECB.init(&key);
+    ctx.decrypt(buf, out);
+    std.mem.doNotOptimizeAway(out.ptr);
 }
 
 /// SM4 CBC encryption benchmark (1 KB)

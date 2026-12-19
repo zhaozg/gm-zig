@@ -51,6 +51,19 @@ const SM4_BLOCK_SIZE = 16; // 128-bit blocks
 const SM4_KEY_SIZE = 16; // 128-bit keys
 const ROUNDS = 32; // 32 rounds
 
+/// Bytes of GHASH input multiplied per pass of `SM4_GCM.ghashMul` (16 bytes,
+/// so 16/4 = 4 passes per block). Four tables of 256 entries = 16 KB, and
+/// that is the trade: `init` builds 4 tables instead of 1 (+~1 us) and a
+/// GHASH block costs 4 table lookups and 4 shifts instead of 16 lookups and
+/// 16 reduction lookups.
+const ghash_group = 4;
+
+/// Blocks encrypted per interleaved pass of [`SM4.cryptBlocks`] (ECB, CTR,
+/// XTS, GCM). Four is where the round function's load ports saturate: eight
+/// measured the same (the sixteen state words plus the pointers already spill,
+/// and the extra eight only add loads and stores), two was 1.65x against 2.1x.
+const block_lanes = 4;
+
 // SM4 S-Box (256-byte substitution table)
 const SBOX = [256]u8{
     0xd6, 0x90, 0xe9, 0xfe, 0xcc, 0xe1, 0x3d, 0xb7, 0x16, 0xb6, 0x14, 0xc2, 0x28, 0xfb, 0x2c, 0x05,
@@ -192,6 +205,56 @@ pub const SM4 = struct {
         std.mem.writeInt(u32, output[4..8], x2, .big);
         std.mem.writeInt(u32, output[8..12], x1, .big);
         std.mem.writeInt(u32, output[12..16], x0, .big);
+    }
+
+    /// Encrypt or decrypt [`block_lanes`] blocks at once, the round chains
+    /// interleaved.
+    ///
+    /// A round is `t = x1 ^ x2 ^ x3 ^ rk`, four T-table loads from the bytes
+    /// of `t`, and the XOR of their sum into `x0` — so the loads of a round
+    /// depend on the result of the previous one and a single block is a long
+    /// dependency chain that leaves the load ports idle half the time (98 ns
+    /// per block, ~11 cycles per round, of which the load latency is 5).
+    /// Running four blocks over the same round keys lets the four chains
+    /// overlap: the loads of block `l` issue while block `l + 1` is still
+    /// waiting for its own. (Two lanes give 1.65x on 64 KB, four 2.1x; eight
+    /// is no better — the sixteen state words plus the pointers already spill.)
+    /// The round keys are shared, so the T-table footprint (4 KB) does not
+    /// grow.
+    ///
+    /// `input` and `output` are `block_lanes` consecutive 16-byte blocks; they
+    /// may overlap or be equal (all words are loaded before any store).
+    ///
+    /// Errors: none.
+    fn cryptBlocks(ctx: *const SM4, comptime decrypt: bool, input: [*]const u8, output: [*]u8) void {
+        var w: [block_lanes][4]u32 = undefined;
+        inline for (0..block_lanes) |l| {
+            const p = input + l * SM4_BLOCK_SIZE;
+            w[l][0] = mem.readInt(u32, p[0..4], .big);
+            w[l][1] = mem.readInt(u32, p[4..8], .big);
+            w[l][2] = mem.readInt(u32, p[8..12], .big);
+            w[l][3] = mem.readInt(u32, p[12..16], .big);
+        }
+
+        comptime var r = 0;
+        inline while (r < ROUNDS) : (r += 1) {
+            const rk = if (decrypt) ctx.rk[ROUNDS - 1 - r] else ctx.rk[r];
+            inline for (0..block_lanes) |l| {
+                const tmp = round(w[l][0], w[l][1], w[l][2], w[l][3], rk);
+                w[l][0] = w[l][1];
+                w[l][1] = w[l][2];
+                w[l][2] = w[l][3];
+                w[l][3] = tmp;
+            }
+        }
+
+        inline for (0..block_lanes) |l| {
+            const p = output + l * SM4_BLOCK_SIZE;
+            mem.writeInt(u32, p[0..4], w[l][3], .big);
+            mem.writeInt(u32, p[4..8], w[l][2], .big);
+            mem.writeInt(u32, p[8..12], w[l][1], .big);
+            mem.writeInt(u32, p[12..16], w[l][0], .big);
+        }
     }
 
     /// Overwrite the expanded round keys with zeros.
@@ -365,6 +428,9 @@ pub const SM4_ECB = struct {
         assert(output.len >= input.len);
 
         var i: usize = 0;
+        while (i + block_lanes * SM4_BLOCK_SIZE <= input.len) : (i += block_lanes * SM4_BLOCK_SIZE) {
+            SM4.cryptBlocks(&self.sm4, false, input[i..].ptr, output[i..].ptr);
+        }
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             const block = input[i .. i + SM4_BLOCK_SIZE];
             self.sm4.encryptBlock(@as(*const [16]u8, @ptrCast(block.ptr)), @as(*[16]u8, @ptrCast(output[i..].ptr)));
@@ -379,6 +445,9 @@ pub const SM4_ECB = struct {
         assert(output.len >= input.len);
 
         var i: usize = 0;
+        while (i + block_lanes * SM4_BLOCK_SIZE <= input.len) : (i += block_lanes * SM4_BLOCK_SIZE) {
+            SM4.cryptBlocks(&self.sm4, true, input[i..].ptr, output[i..].ptr);
+        }
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             const block = input[i .. i + SM4_BLOCK_SIZE];
             self.sm4.decryptBlock(@as(*const [16]u8, @ptrCast(block.ptr)), @as(*[16]u8, @ptrCast(output[i..].ptr)));
@@ -420,21 +489,7 @@ pub const SM4_CTR = struct {
     ///
     /// Errors: none (see the struct-level note on preconditions).
     pub fn encrypt(self: *SM4_CTR, input: []const u8, output: []u8) void {
-        assert(output.len >= input.len);
-
-        var keystream: [SM4_BLOCK_SIZE]u8 = undefined;
-        defer secure.zero(&keystream);
-        var i: usize = 0;
-        while (i < input.len) {
-            self.sm4.encryptBlock(&self.counter, &keystream);
-            incrementCounter(&self.counter);
-
-            const remaining = @min(SM4_BLOCK_SIZE, input.len - i);
-            for (0..remaining) |j| {
-                output[i + j] = input[i + j] ^ keystream[j];
-            }
-            i += remaining;
-        }
+        ctrXor(.full, &self.sm4, &self.counter, input, output);
     }
 
     /// Decrypt `input` into `output` (identical to `encrypt`).
@@ -446,13 +501,87 @@ pub const SM4_CTR = struct {
     }
 };
 
+/// How the counter block is stepped in counter mode: `full` adds one to the
+/// whole 128-bit big-endian integer ([`SM4_CTR`]), `inc32` adds one to the
+/// rightmost 32 bits only and wraps there (GCM's inc32, SP 800-38D).
+const CounterMode = enum { full, inc32 };
+
+/// Add one to the rightmost 32 bits of `counter` (SP 800-38D's inc32).
+fn inc32(counter: *[SM4_BLOCK_SIZE]u8) void {
+    const v = mem.readInt(u32, counter[12..16], .big) +% 1;
+    mem.writeInt(u32, counter[12..16], v, .big);
+}
+
+inline fn advanceCounter(comptime mode: CounterMode, counter: *[SM4_BLOCK_SIZE]u8) void {
+    switch (mode) {
+        .inc32 => inc32(counter),
+        .full => SM4_CTR.incrementCounter(counter),
+    }
+}
+
+/// `out = a ^ b` over `n` bytes (`n` a multiple of 8, here one
+/// `block_lanes` batch). The operands are read through `align(1)` pointers
+/// because `out` may be the same memory as `a` or `b`; the whole vector is
+/// loaded before it is stored, so the overlap is harmless.
+inline fn xorBatch(comptime n: usize, a: [*]const u8, b: [*]const u8, out: [*]u8) void {
+    const V = @Vector(n / 8, u64);
+    const av: *align(1) const V = @ptrCast(a);
+    const bv: *align(1) const V = @ptrCast(b);
+    const ov: *align(1) V = @ptrCast(out);
+    ov.* = av.* ^ bv.*;
+}
+
+/// XOR `input` with the counter-mode keystream of `sm4`, writing `output` and
+/// advancing `counter` past the blocks that were consumed.
+///
+/// [`block_lanes`] counter blocks are encrypted per step through
+/// [`SM4.cryptBlocks`] and the resulting `block_lanes * 16` bytes of keystream
+/// are XORed in one vector operation. A short last block falls back to one
+/// block and a byte-wise XOR.
+///
+/// Errors: none. Panics in debug mode when `output.len < input.len`.
+fn ctrXor(comptime mode: CounterMode, sm4: *const SM4, counter: *[SM4_BLOCK_SIZE]u8, input: []const u8, output: []u8) void {
+    assert(output.len >= input.len);
+
+    const batch = block_lanes * SM4_BLOCK_SIZE;
+    var ctrs: [batch]u8 = undefined;
+    var ks: [batch]u8 = undefined;
+    defer secure.zero(&ks);
+
+    var i: usize = 0;
+    while (i + batch <= input.len) : (i += batch) {
+        var ctr: [SM4_BLOCK_SIZE]u8 = counter.*;
+        inline for (0..block_lanes) |l| {
+            @memcpy(ctrs[l * SM4_BLOCK_SIZE ..][0..SM4_BLOCK_SIZE], &ctr);
+            advanceCounter(mode, &ctr);
+        }
+        counter.* = ctr;
+
+        SM4.cryptBlocks(sm4, false, ctrs[0..].ptr, ks[0..].ptr);
+        xorBatch(batch, input.ptr + i, ks[0..].ptr, output.ptr + i);
+    }
+
+    var ks1: [SM4_BLOCK_SIZE]u8 = undefined;
+    defer secure.zero(&ks1);
+    while (i < input.len) {
+        sm4.encryptBlock(counter, &ks1);
+        advanceCounter(mode, counter);
+        const n = @min(SM4_BLOCK_SIZE, input.len - i);
+        for (0..n) |j| output[i + j] = input[i + j] ^ ks1[j];
+        i += n;
+    }
+}
+
 /// SM4 in GCM mode (Galois/Counter Mode, SP 800-38D).
 ///
-/// The GHASH multiplication uses an 8-bit Shoup table built from `H = E_K(0)`
-/// in `init`, plus a table for the reduction of the eight bits that overflow a
-/// byte shift. Field elements are kept in a `u128` polynomial representation,
-/// which is an order of magnitude faster than the bit-by-bit version while
-/// staying portable (no CLMUL required).
+/// The GHASH multiplication is a Shoup table over `H = E_K(0)`, built in
+/// `init`: field elements are kept as `u128` with integer bit `j` the
+/// coefficient of `x^j` of the *bit-reversed* block (GCM reads the leading bit
+/// of a block as the constant term), so multiplication by `x` is a left shift
+/// with `0x87` folded in on carry. `ghash_group` bytes are multiplied at a
+/// time: `ghash_group` table lookups and one shift, instead of a table lookup
+/// and a reduction lookup per byte. All of this stays portable Zig — no
+/// CLMUL.
 ///
 /// Errors: none. `encrypt` panics in debug mode when the output is smaller
 /// than the plaintext; `decrypt` returns `false` for a bad tag and leaves the
@@ -460,14 +589,16 @@ pub const SM4_CTR = struct {
 pub const SM4_GCM = struct {
     sm4: SM4,
     /// Hash subkey `H = E_K(0)` in the polynomial representation used by
-    /// `ghashMul` (bit 0 = coefficient of x^0).
+    /// `ghashMul` (bit `j` = coefficient of `x^j`).
     h: u128,
-    /// 8-bit table: `table[b]` is `b·H`, `b` read as an 8-bit polynomial whose
-    /// most significant bit is the constant term.
-    table: [256]u128,
+    /// `table[j][b]` is the contribution of the `j`-th byte of a
+    /// `ghash_group`-byte slice of the register: `b · H · x^(8*(ghash_group-1-j))`,
+    /// with bit `j` of `b` the coefficient of `x^j`. Bytes are read most
+    /// significant first, so `table[ghash_group - 1]` is the unshifted `b·H`.
+    table: [ghash_group][256]u128,
 
     /// Initialize a GCM context with key (computes `H = E_K(0)` and the
-    /// GHASH table).
+    /// GHASH tables).
     ///
     /// Errors: none.
     pub fn init(key: *const [SM4_KEY_SIZE]u8) SM4_GCM {
@@ -476,18 +607,28 @@ pub const SM4_GCM = struct {
         sm4_ctx.encryptBlock(&h_bytes, &h_bytes);
         const h = blockToPoly(&h_bytes);
 
-        // table[b] = b·H. The eight single-bit entries are x^k·H, the rest
-        // are XORs of the bits set in b.
-        var table: [256]u128 = @splat(0);
-        table[0x80] = h;
+        // base[b] = b·H for the least significant byte of a group: bit j of b
+        // contributes x^j·H.
+        var base: [256]u128 = @splat(0);
+        base[1] = h;
         var k: usize = 1;
         while (k < 8) : (k += 1) {
-            const bit: usize = @as(usize, 0x80) >> @intCast(k);
-            table[bit] = mulX(table[bit << 1]);
+            base[@as(usize, 1) << @intCast(k)] = mulX(base[@as(usize, 1) << @intCast(k - 1)]);
         }
         for (1..256) |b| {
             if (b & (b - 1) == 0) continue; // single-bit entries are set above
-            table[b] = table[b & (b - 1)] ^ table[b & (~b + 1)];
+            base[b] = base[b & (b - 1)] ^ base[b & (~b + 1)];
+        }
+
+        // The earlier a byte sits in the group, the further it is shifted:
+        // table[ghash_group-1] = base, table[j] = base·x^(8*(ghash_group-1-j)).
+        var table: [ghash_group][256]u128 = undefined;
+        for (0..256) |b| {
+            var v = base[b];
+            inline for (0..ghash_group) |j| {
+                table[ghash_group - 1 - j][b] = v;
+                v = shiftX(8, v);
+            }
         }
 
         return .{
@@ -497,16 +638,23 @@ pub const SM4_GCM = struct {
         };
     }
 
-    /// Multiply `v` by x in GF(2^128) (bit 0 is the constant term).
-    fn mulX(v: u128) u128 {
-        const carry = v >> 127;
-        var out = v << 1;
-        if (carry != 0) out ^= 0x87;
-        return out;
+    /// `v · x^n` in the polynomial representation, for `n ≤ 32`: shift, and
+    /// fold the `n` bits that fall off the top back into the low bits with
+    /// `x^128 = x^7 + x^2 + x + 1`. The folded part is `top · 0x87` without
+    /// carries, which is three shifts and three XORs of the `n`-bit `top`.
+    inline fn shiftX(comptime n: usize, v: u128) u128 {
+        const top: u128 = v >> (128 - n);
+        const folded: u128 = (top << 7) ^ (top << 2) ^ (top << 1) ^ top;
+        return (v << @as(u7, @intCast(n))) ^ folded;
+    }
+
+    /// Multiply `v` by `x` in GF(2^128) (bit `j` is the coefficient of `x^j`).
+    inline fn mulX(v: u128) u128 {
+        return shiftX(1, v);
     }
 
     /// Map a 16-byte GCM block to the polynomial representation: GCM reads
-    /// the most significant bit of the block as the coefficient of x^0.
+    /// the most significant bit of the block as the coefficient of `x^0`.
     fn blockToPoly(block: *const [16]u8) u128 {
         return @bitReverse(mem.readInt(u128, block, .big));
     }
@@ -516,31 +664,20 @@ pub const SM4_GCM = struct {
         mem.writeInt(u128, out, @bitReverse(v), .big);
     }
 
-    /// Reduction of the eight bits that a byte shift pushes out of the
-    /// register: `red8[r]` is `r·x^8 mod (x^128 + x^7 + x^2 + x + 1)`, i.e.
-    /// `r` multiplied by `0x87` without carries.
-    const red8: [256]u128 = blk: {
-        @setEvalBranchQuota(20_000);
-        var t: [256]u128 = @splat(0);
-        for (0..256) |r| {
-            var acc: u128 = 0;
-            for (0..8) |j| {
-                if ((r >> @intCast(j)) & 1 != 0) acc ^= @as(u128, 0x87) << @intCast(j);
-            }
-            t[r] = acc;
-        }
-        break :blk t;
-    };
-
-    /// `y · H` with the 8-bit Shoup table: one reduction lookup and one table
-    /// lookup per byte of `y`, most significant byte first.
+    /// `y · H` with the `ghash_group`-byte Shoup tables: one pass over the
+    /// register, most significant byte first, with the shift and the table
+    /// lookups of a group independent of each other.
     fn ghashMul(self: *const SM4_GCM, y: u128) u128 {
         var z: u128 = 0;
-        var byte_index: usize = 0;
-        while (byte_index < 16) : (byte_index += 1) {
-            const shift: u7 = @intCast(120 - 8 * byte_index);
-            const byte: u8 = @truncate(y >> shift);
-            z = (z << 8) ^ red8[@as(usize, @intCast(z >> 120))] ^ self.table[byte];
+        comptime var g: usize = 0;
+        inline while (g < 16 / ghash_group) : (g += 1) {
+            var part: u128 = 0;
+            inline for (0..ghash_group) |j| {
+                const shift: u7 = @intCast(120 - 8 * (g * ghash_group + j));
+                const byte: u8 = @truncate(y >> shift);
+                part ^= self.table[j][byte];
+            }
+            z = shiftX(8 * ghash_group, z) ^ part;
         }
         return z;
     }
@@ -549,9 +686,12 @@ pub const SM4_GCM = struct {
     fn ghashUpdate(self: *const SM4_GCM, acc: u128, data: []const u8) u128 {
         var y = acc;
         var i: usize = 0;
-        while (i < data.len) : (i += SM4_BLOCK_SIZE) {
+        while (i + SM4_BLOCK_SIZE <= data.len) : (i += SM4_BLOCK_SIZE) {
+            y = self.ghashMul(y ^ blockToPoly(data[i..][0..SM4_BLOCK_SIZE]));
+        }
+        if (i < data.len) {
             var block: [SM4_BLOCK_SIZE]u8 = @splat(0);
-            const n = @min(SM4_BLOCK_SIZE, data.len - i);
+            const n = data.len - i;
             @memcpy(block[0..n], data[i..][0..n]);
             y = self.ghashMul(y ^ blockToPoly(&block));
         }
@@ -582,26 +722,15 @@ pub const SM4_GCM = struct {
     pub fn encrypt(self: *const SM4_GCM, nonce: *const [12]u8, plaintext: []const u8, additional_data: []const u8, ciphertext: []u8, tag: *[16]u8) void {
         assert(ciphertext.len >= plaintext.len);
 
-        // J_0 = nonce || 0x00000001
+        // J_0 = nonce || 0x00000001 masks the tag; the data blocks use
+        // inc32(J_0), inc32^2(J_0), ...
         var counter: [16]u8 = @splat(0);
         @memcpy(counter[0..12], nonce);
         counter[15] = 1;
 
-        // Encrypt plaintext using CTR mode starting at inc32(J_0)
         var ctr_counter = counter;
-        var keystream: [16]u8 = undefined;
-        defer secure.zero(&keystream);
-        var i: usize = 0;
-        while (i < plaintext.len) {
-            self.sm4.encryptBlock(&ctr_counter, &keystream);
-            SM4_CTR.incrementCounter(&ctr_counter);
-
-            const remaining = @min(16, plaintext.len - i);
-            for (0..remaining) |j| {
-                ciphertext[i + j] = plaintext[i + j] ^ keystream[j];
-            }
-            i += remaining;
-        }
+        inc32(&ctr_counter);
+        ctrXor(.inc32, &self.sm4, &ctr_counter, plaintext, ciphertext);
 
         // Tag: GHASH(H, A, C) XOR E(K, J_0)
         const s = self.ghashFinal(additional_data, ciphertext[0..plaintext.len]);
@@ -633,25 +762,16 @@ pub const SM4_GCM = struct {
             computed_tag[j] = s[j] ^ y0_encrypted[j];
         }
 
-        // Constant-time comparison
-        if (!secure.constantTimeEqual(&computed_tag, tag)) return false;
-
-        // Decrypt if tag is valid using CTR mode
-        var ctr_counter = counter;
-        var keystream: [16]u8 = undefined;
-        defer secure.zero(&keystream);
-        var i: usize = 0;
-        while (i < ciphertext.len) {
-            self.sm4.encryptBlock(&ctr_counter, &keystream);
-            SM4_CTR.incrementCounter(&ctr_counter);
-
-            const remaining = @min(16, ciphertext.len - i);
-            for (0..remaining) |j| {
-                plaintext[i + j] = ciphertext[i + j] ^ keystream[j];
-            }
-            i += remaining;
+        // Constant-time comparison; a mismatch is a failed authentication and
+        // the caller gets nothing back, so the branch may be a cold one.
+        if (!secure.constantTimeEqual(&computed_tag, tag)) {
+            @branchHint(.cold);
+            return false;
         }
 
+        var ctr_counter = counter;
+        inc32(&ctr_counter);
+        ctrXor(.inc32, &self.sm4, &ctr_counter, ciphertext, plaintext);
         return true;
     }
 };
@@ -706,9 +826,26 @@ pub const SM4_XTS = struct {
         std.mem.writeInt(u64, tweak[0..8], tweak_value, .little);
         self.sm4_1.encryptBlock(&tweak, &tweak);
 
+        const batch = block_lanes * SM4_BLOCK_SIZE;
+        var tweaks: [batch]u8 = undefined;
+        var buf: [batch]u8 = undefined;
+        defer secure.zero(&buf);
+        var i: usize = 0;
+        // The tweaks follow each other (multiplyAlpha), but the block
+        // encryptions under them are independent, so `block_lanes` of them go
+        // through one interleaved pass.
+        while (i + batch <= input.len) : (i += batch) {
+            inline for (0..block_lanes) |l| {
+                @memcpy(tweaks[l * SM4_BLOCK_SIZE ..][0..SM4_BLOCK_SIZE], &tweak);
+                multiplyAlpha(&tweak);
+            }
+            xorBatch(batch, input.ptr + i, tweaks[0..].ptr, buf[0..].ptr);
+            SM4.cryptBlocks(&self.sm4_2, false, buf[0..].ptr, buf[0..].ptr);
+            xorBatch(batch, buf[0..].ptr, tweaks[0..].ptr, output.ptr + i);
+        }
+
         var block: [16]u8 = undefined;
         defer secure.zero(&block);
-        var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             @memcpy(&block, input[i .. i + 16]);
 
@@ -743,9 +880,26 @@ pub const SM4_XTS = struct {
         std.mem.writeInt(u64, tweak[0..8], tweak_value, .little);
         self.sm4_1.encryptBlock(&tweak, &tweak);
 
+        const batch = block_lanes * SM4_BLOCK_SIZE;
+        var tweaks: [batch]u8 = undefined;
+        var buf: [batch]u8 = undefined;
+        defer secure.zero(&buf);
+        var i: usize = 0;
+        // The tweaks follow each other (multiplyAlpha), but the block
+        // encryptions under them are independent, so `block_lanes` of them go
+        // through one interleaved pass.
+        while (i + batch <= input.len) : (i += batch) {
+            inline for (0..block_lanes) |l| {
+                @memcpy(tweaks[l * SM4_BLOCK_SIZE ..][0..SM4_BLOCK_SIZE], &tweak);
+                multiplyAlpha(&tweak);
+            }
+            xorBatch(batch, input.ptr + i, tweaks[0..].ptr, buf[0..].ptr);
+            SM4.cryptBlocks(&self.sm4_2, true, buf[0..].ptr, buf[0..].ptr);
+            xorBatch(batch, buf[0..].ptr, tweaks[0..].ptr, output.ptr + i);
+        }
+
         var block: [16]u8 = undefined;
         defer secure.zero(&block);
-        var i: usize = 0;
         while (i < input.len) : (i += SM4_BLOCK_SIZE) {
             @memcpy(&block, input[i .. i + 16]);
 
@@ -1093,7 +1247,10 @@ pub const SM4_CCM = struct {
 
         var computed: [SM4_BLOCK_SIZE]u8 = undefined;
         for (0..self.tag_len) |j| computed[j] = x[j] ^ s0[j];
-        if (!secure.constantTimeEqual(computed[0..self.tag_len], tag[0..self.tag_len])) return false;
+        if (!secure.constantTimeEqual(computed[0..self.tag_len], tag[0..self.tag_len])) {
+            @branchHint(.cold);
+            return false;
+        }
 
         // Tag is good: decrypt with the counter mode keystream.
         i = 0;
@@ -1195,6 +1352,7 @@ pub const SM4_KW = struct {
         }
 
         if (!secure.constantTimeEqual(&a, &iv)) {
+            @branchHint(.cold);
             secure.zero(plaintext[0 .. n * 8]);
             return false;
         }

@@ -53,7 +53,9 @@ time a precomputed 32-byte digest, see the GmSSL comparison below):
 |---|---:|
 | SM3 64 B / 1 KB / 64 KB / 1 MB | 0.419 µs / 3.42 µs / 207 µs / 3.17 ms |
 | SM3 `hashMany`, 16 × 1 KB | 8.03 µs (0.50 µs per message) |
-| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 7.17 µs / 426 µs / 7.28 ms |
+| SM4 ECB encrypt 1 KB / 64 KB / 1 MB | 3.84 µs / 210 µs / 3.45 ms |
+| SM4 CTR encrypt 1 KB / 64 KB | 3.97 µs / 241 µs |
+| SM4-GCM seal 1 KB / 64 KB | 6.57 µs / 296 µs |
 | ZUC crypt 1 KB / 64 KB / 1 MB | 3.33 µs / 173 µs / 2.76 ms |
 | SM2 keygen / sign / verify | 20.4 µs / 29.2 µs / 90.9 µs |
 | SM2 sign through a `Signer` (cached `(1 + d)^-1`) | 20.0 µs |
@@ -561,6 +563,11 @@ would move noticeably.
 
 ### SM4-GCM: 8-bit Shoup table
 
+(superseded — see [SM4: four blocks in one pass, vectorised counter mode,
+4-byte GHASH](#sm4-four-blocks-in-one-pass-vectorised-counter-mode-4-byte-ghash)
+for the 4-byte version, and the changelog for the two SP 800-38D bugs this
+table had)
+
 The GHASH multiply went from a 4-bit table (four `mulX` shifts and a lookup per
 nibble) to an 8-bit table plus a compile-time reduction table for the eight
 bits a byte shift pushes out of the register (`red8`, i.e. multiplication by
@@ -654,6 +661,119 @@ register file's spills eat the rest. `SM3 many 1K` in `bench` now hashes a
 fixed 16 messages of 1 KB instead of one `simd_lanes` batch, so the row means
 the same thing on every target: 6.70 µs with 8 lanes → 8.03 µs with 16 lanes
 (0.84 → 0.50 µs per message).
+
+### SM4: four blocks in one pass, vectorised counter mode, 4-byte GHASH
+
+SM4 is latency-bound, not throughput-bound. One round is `t = x1 ^ x2 ^ x3 ^
+rk`, four T-table loads of `t`'s bytes, and the XOR of their sum into `x0`:
+the loads of round `r` depend on the result of round `r - 1`, so a single
+block is a chain of 32 steps of load latency (98 ns per block, ~11 cycles per
+round, 5 of which are the load). The load ports are idle half the time.
+
+`SM4.cryptBlocks` runs four blocks through the same round keys and rounds
+interleaved — four independent chains, one shared 4 KB T-table — so the loads
+of block `l` issue while block `l + 1` waits for its own. ECB, CTR, XTS and
+GCM's counter mode all go through it.
+
+| | 1 lane | 2 lanes | 4 lanes | 8 lanes |
+|---|---:|---:|---:|---:|
+| SM4 ECB, 64 KB | 430 µs | 260 µs | **207 µs** | 212 µs |
+| SM4 CTR, 64 KB | 450 µs | 280 µs | **231 µs** | 242 µs |
+
+Four is where the load ports saturate; eight adds spills (16 state words plus
+the pointers, against 15 usable registers) and buys nothing. The batch size is
+the `block_lanes` constant.
+
+Counter mode adds two things on top: the four counter blocks are built by
+adding 1..4 to the tail word (a full byte-wise increment only when it carries
+out), and the keystream is XORed in one `@Vector(block_lanes * 2, u64)` — the
+byte-wise XOR loop and the byte-wise counter increment of the old
+`SM4_CTR.encrypt` cost 16-27 ns per block (65-110 µs over the 4096 blocks of
+64 KB, 12-20% of the mode).
+
+GHASH is a serial chain of its own: `z = z·x^8 ^ byte·H` per byte, with the
+reduction of the eight bits that fall off the top coming from a 256-entry
+`red8` table. Two changes:
+
+* the shift is now folded in with three shifts of the discarded bits
+  (`top·0x87` without carries = `(top << 7) ^ (top << 2) ^ (top << 1) ^ top`),
+  which is 3 cycles of ALU instead of a 5-cycle load — and it deletes the
+  4 KB `red8` table;
+* four bytes are multiplied per step, with four 256-entry tables
+  (`table[j][b] = b·H·x^(8·(3-j))`). One shift and four independent lookups
+  per step, and 4 steps per block instead of 16. All sixteen loads of a block
+  depend only on `y`, so they issue together; only the four shifts are a chain.
+
+| | group 1 | group 2 | group 4 |
+|---|---:|---:|---:|
+| SM4-GCM seal, 64 KB | 357 µs | 314 µs | **282 µs** |
+| `SM4_GCM.init` (tables) | 0.39 µs | 0.74 µs | 1.45 µs |
+| SM4-GCM seal, 1 KB (init included) | 9.2 µs | 8.4 µs | **7.9 µs** |
+
+Group 4 wins even at 1 KB, where its 1.45 µs table build is inside the
+measurement: 0.7 µs per extra table is paid back by four more bytes per step.
+The price is a 16 KB context (was 4 KB), which the struct's docs state.
+
+Isolated probe numbers (the range over the trial runs of a probe that times
+only the call, no allocation or PRNG in the loop):
+
+| Operation | before | after | speed-up |
+|---|---:|---:|---:|
+| SM4 ECB, 64 KB | 427–464 µs | 195–215 µs | **2.1x** |
+| SM4 CTR, 64 KB | 526–538 µs | 229–244 µs | **2.2x** |
+| SM4-GCM seal, 64 KB | 751–800 µs | 279–294 µs | **2.7x** |
+| SM4-GCM seal, 1 KB | 12.2 µs | 4.5 µs | **2.7x** |
+| SM4 single block | 98–104 ns | 98–104 ns | — |
+
+Bench rows (`bench --json`, one run each side; the rows that this work does not
+touch — ZUC, CCM, CMAC, CBC — moved ±8% between the two runs, so treat the
+ratios below as ±8%):
+
+| Row | before | after | ratio |
+|---|---:|---:|---:|
+| SM4 ECB E 1 KB | 7.10 µs | 3.84 µs | 1.85x |
+| SM4 ECB E 64 KB | 466 µs | 227 µs | 2.05x |
+| SM4 ECB E 1 MB | 7.03 ms | 3.69 ms | 1.90x |
+| SM4 CTR E 1 KB | 8.24 µs | 4.28 µs | 1.93x |
+| SM4 CTR E 64 KB | 531 µs | 257 µs | 2.07x |
+| SM4-GCM 1 KB | 12.78 µs | 6.86 µs | 1.86x |
+| SM4-GCM 64 KB | 747 µs | 310 µs | 2.40x |
+| SM4 XTS E 1 KB | 8.11 µs | 4.78 µs | 1.70x |
+| SM4 XTS E 64 KB | 506 µs | 283 µs | 1.79x |
+
+CBC and CMAC are serial (each block feeds the next), and CCM runs a CBC-MAC
+over the ciphertext with its own counter loop, so none of them move.
+
+The two `SM4 ECB E/D 1 MB` rows had to be repaired to measure this at all: they
+walked the blocks by hand with `SM4.encryptBlock`, 65536 calls, and spent ~4 ms
+of their 7 ms in the 1 MB allocation and PRNG fill. They now go through
+`SM4_ECB.encrypt` like the 16 B / 1 KB / 64 KB rows.
+
+#### What did not help (P2-2): `@branchHint` and `@prefetch`
+
+Both were tried where the plan suggested and both measured zero, so only the
+cold hints on the four authentication-failure branches are kept (as
+documentation of intent, not for the cycles):
+
+| | with hints | without | ratio |
+|---|---:|---:|---:|
+| SM4 ECB, 64 KB | 198.5 µs | 195.5 µs | 1.015 |
+| SM4 CTR, 64 KB | 231.1 µs | 228.4 µs | 1.012 |
+| SM4-GCM, 64 KB | 275.4 µs | 278.7 µs | 0.988 |
+| SM4-GCM, 1 KB | 4.45 µs | 4.48 µs | 0.993 |
+
+(medians of seven runs of each build; the hints were on the tag-failure
+branches of GCM/CCM/KW/ZUC-AEAD and on the sub-batch tails of the ECB and CTR
+loops.) The hot loops have no data-dependent branch left to hint at: a block
+cipher, GHASH and CTR are straight lines. The tails are one comparison per
+call, not per block.
+
+`@prefetch` was tried on the streaming input pointer in `ctrXor`
+(`input.ptr + i + 8 * batch`): CTR 64 KB 229.2 vs 228.5 µs, no change. The
+hardware prefetcher already follows the sequential stream, and the tables
+that are random-access are small enough to stay in L1 (16 KB of GHASH tables +
+4 KB of T-tables in a 32 KB L1). Nothing in the non-SM2 hot paths has a
+table bigger than that, so there is nothing left to prefetch.
 
 ### Not done, and why
 

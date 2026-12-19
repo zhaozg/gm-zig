@@ -94,6 +94,8 @@ numbers are in [docs/performance.md](docs/performance.md).
   sign 15.5 → 4.0 ms — **0.28–0.37x of GmSSL's time**.
 - **SM2**: window tables kept in Jacobian (no table inversion), `z == 1`
   shortcut, affine public key cached in `KeyPair`. Verify 225 → 165 µs.
+- **SM4**: 4 blocks per interleaved pass, vectorised CTR XOR and 4-byte GHASH
+  — ECB/CTR 2x, GCM seal 2.4x, XTS 1.8x.
 - **SM4-GCM**: 8-bit Shoup GHASH table with a compile-time reduction table —
   1.28 → 0.81 ms for 64 KB (~1.55x).
 - **ZUC**: ring-buffer LFSR with local state, vectorised XOR in `crypt`

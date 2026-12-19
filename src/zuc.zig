@@ -904,7 +904,10 @@ pub const ZUC_AEAD = struct {
         std.mem.writeInt(u32, &expected_tag, mac, .big);
 
         // Constant-time tag comparison
-        if (!secure.constantTimeEqual(&expected_tag, tag)) return false;
+        if (!secure.constantTimeEqual(&expected_tag, tag)) {
+            @branchHint(.cold);
+            return false;
+        }
 
         // Decrypt
         @memcpy(plaintext[0..ciphertext.len], ciphertext);

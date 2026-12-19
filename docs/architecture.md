@@ -177,8 +177,10 @@ JS-seeded and never touches `io`.
 - `sm3.hashMany` duplicates the compression function over `@Vector(L, u32)`
   lanes (`L` from `builtin.cpu.features`), so batch hashing is portable SIMD
   with no intrinsics.
-- `sm4.SM4_GCM` keeps an 8-bit Shoup table and a compile-time reduction table
-  for the bits a byte shift discards.
+- `sm4` runs four blocks per pass through the round function (`cryptBlocks`,
+  `block_lanes = 4`) to overlap the T-table load latency; `SM4_GCM` multiplies
+  GHASH four bytes at a time through four 256-entry Shoup tables and folds the
+  reduction of the bits a byte shift discards in with shifts (no `red8` table).
 - `sm9/pairing_bn.zig` runs the Miller loop in Jacobian coordinates on the
   twist and multiplies by sparse line functions; `pairingReference` is the
   original all-`Fp12` implementation, kept as the test oracle.

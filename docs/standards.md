@@ -19,7 +19,7 @@ reference implementation), ☑️ implemented and covered by self-consistency te
 | RFC 2898 / 8018 | PBKDF2-HMAC-SM3 | `sm3.zig` `pbkdf2Into`, `pbkdf2` | ☑️ | "PBKDF2-HMAC-SM3: reference vectors", argument checks |
 | — | SM3-XOF (counter mode) | `sm3.zig` `Xof` | ☑️ | "XOF: counter-mode output stream" |
 | GM/T 0002-2012 | SM4 block cipher | `sm4.zig` | ✅ | "SM4 Known Answer Test" (the standard's plaintext/key/ciphertext triple), ECB/CBC/CTR/GCM/XTS round-trips |
-| GM/T 0002-2012 | SM4-GCM (AEAD) | `sm4.zig` `SM4_GCM` | ☑️ | standard GCM vectors plus "SM4-GCM: table-driven GHASH still matches the reference vectors" |
+| GM/T 0002-2012 | SM4-GCM (AEAD) | `sm4.zig` `SM4_GCM` | ✅ | "SM4-GCM: SP 800-38D known answers" — expected values from an independent SP 800-38D implementation over OpenSSL SM4-ECB (its GHASH checked against the NIST AES-GCM vectors), empty/20/32/64-byte messages with and without AAD, tamper rejection |
 | SP 800-38A | SM4-CFB128 | `sm4.zig` `SM4_CFB` | ✅ | OpenSSL vectors (`openssl enc -sm4-cfb`), partial final block, streaming |
 | SP 800-38A | SM4-OFB | `sm4.zig` `SM4_OFB` | ✅ | OpenSSL vectors (`openssl enc -sm4-ofb`), byte-at-a-time streaming |
 | RFC 3610 | SM4-CCM | `sm4.zig` `SM4_CCM` | ☑️ | RFC 3610 reference vectors (independent implementation over OpenSSL SM4-ECB), 16- and 8-byte tags, tamper rejection, long AAD |
