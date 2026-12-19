@@ -456,7 +456,7 @@ This project builds upon the foundation of cryptographic research and standards 
 - Security researchers who emphasize the importance of constant-time implementations
 
 **Special Recognition**:
-- Glory to Copilot, Claude, DeepSeek-R1 and Qwen3 for their assistance in the development and refinement of this cryptographic library
+- Glory to Copilot, Claude, DeepSeek-R1 and Qwen3 for their assistance in the development and refinement of this cryptographic library, After v0.1.0, Glory to DeepSeek-v4-flash.
 - The security-related work in this repository is not a substitute for independent review or certification
 
 ---
